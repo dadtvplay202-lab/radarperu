@@ -2524,23 +2524,6 @@ export default function App() {
                   ))}
                 </div>
               )}
-
-              <div className="steps-list">
-                {route.steps.map((step, idx) => (
-                  <button
-                    key={`${idx}-${step.instruction}`}
-                    type="button"
-                    className={`step-item ${idx === activeStepIdx ? 'active' : ''}`}
-                    onClick={() => setActiveStepIdx(idx)}
-                  >
-                    <span className="step-icon">{getStepIcon(step)}</span>
-                    <span className="step-text">{step.instruction}</span>
-                    <span className="step-dist">
-                      {step.distanceMeters > 0 ? formatDistance(step.distanceMeters) : ''}
-                    </span>
-                  </button>
-                ))}
-              </div>
             </div>
           )}
 
