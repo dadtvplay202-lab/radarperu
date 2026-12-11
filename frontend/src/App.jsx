@@ -223,6 +223,8 @@ export default function App() {
 
   const [repositionMode, setRepositionMode] = useState(false);
   const [canMoveRadars, setCanMoveRadars] = useState(false);
+  const [pendingRadarMove, setPendingRadarMove] = useState(null);
+  const [savingRadarMove, setSavingRadarMove] = useState(false);
   const [bearing, setBearing] = useState(0);
   const [autoRotateGps, setAutoRotateGps] = useState(true);
   const [mapZoom, setMapZoom] = useState(13);
@@ -2181,20 +2183,54 @@ export default function App() {
     }
   };
 
-  const handleMoveRadar = async (id, lat, lng) => {
+  const handleMoveRadar = (id, lat, lng) => {
     if (!canMoveRadars || !gmailAccount?.email) {
       showToast('No tienes permiso para mover radares');
       return;
     }
+    const target = radars.find((r) => r.id === id);
+    if (!target) return;
+
+    setPendingRadarMove({
+      id,
+      title: target.title,
+      prevLat: Number(target.latitude),
+      prevLng: Number(target.longitude),
+      lat: Number(lat),
+      lng: Number(lng),
+    });
     setRadars((prev) =>
       prev.map((r) => (r.id === id ? { ...r, latitude: lat, longitude: lng } : r))
     );
+  };
+
+  const handleCancelRadarMove = () => {
+    if (!pendingRadarMove) return;
+    const { id, prevLat, prevLng } = pendingRadarMove;
+    setRadars((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, latitude: prevLat, longitude: prevLng } : r))
+    );
+    setPendingRadarMove(null);
+    showToast('Movimiento cancelado');
+  };
+
+  const handleConfirmRadarMove = async () => {
+    if (!pendingRadarMove || !gmailAccount?.email) return;
+    const { id, lat, lng, prevLat, prevLng } = pendingRadarMove;
+    setSavingRadarMove(true);
     try {
       await updateRadarLocation(id, lat, lng, gmailAccount.email);
-      showToast('Ubicación exacta guardada en MySQL');
+      setPendingRadarMove(null);
+      setRepositionMode(false);
+      showToast('Nueva ubicación guardada. Reubicación finalizada.');
     } catch (err) {
-      showToast(err?.message || 'No tienes permiso para mover radares');
-      loadData();
+      setRadars((prev) =>
+        prev.map((r) => (r.id === id ? { ...r, latitude: prevLat, longitude: prevLng } : r))
+      );
+      setPendingRadarMove(null);
+      showToast(err?.message || 'No se pudo guardar la nueva ubicación');
+    } finally {
+      setSavingRadarMove(false);
     }
   };
 
@@ -2859,6 +2895,36 @@ export default function App() {
               {voiceTranscriptLive && <small>“{voiceTranscriptLive}”</small>}
             </div>
           </button>
+        )}
+
+        {pendingRadarMove && (
+          <div className="move-confirm-bar" role="dialog" aria-label="Confirmar reubicación">
+            <div className="move-confirm-info">
+              <strong>¿Confirmar nueva ubicación?</strong>
+              <span>
+                {pendingRadarMove.title} ({pendingRadarMove.lat.toFixed(5)},{' '}
+                {pendingRadarMove.lng.toFixed(5)})
+              </span>
+            </div>
+            <div className="move-confirm-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={savingRadarMove}
+                onClick={handleCancelRadarMove}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={savingRadarMove}
+                onClick={handleConfirmRadarMove}
+              >
+                {savingRadarMove ? 'Guardando...' : 'Confirmar'}
+              </button>
+            </div>
+          </div>
         )}
 
         {toast && <div className="toast-banner">{toast}</div>}
