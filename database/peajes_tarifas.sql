@@ -15,7 +15,7 @@ WHERE type = 'toll_booth'
 UPDATE radars
 SET description = CONCAT(SUBSTRING_INDEX(COALESCE(description, ''), CONCAT(CHAR(10), 'Tarifas:'), 1), CHAR(10), 'Tarifas: Livianos S/ 6.30 | Pesado 2 ejes S/ 12.60 | Pesado 3 ejes S/ 18.90')
 WHERE type = 'toll_booth'
-  AND title IN ('Peaje Estadio', 'Peaje Puente del Ejército', 'Peaje Salida Separadora Industrial');
+  AND title IN ('Peaje Estadio', 'Peaje Puente del Ejército', 'Peaje Salida Separadora Industrial', 'Peaje Vía de Evitamiento - Separadora Industrial');
 
 -- 3. Rutas de Lima (Traspaso a MML - sin cobro de peaje)
 UPDATE radars
