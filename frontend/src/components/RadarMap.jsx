@@ -477,24 +477,13 @@ export default function RadarMap({
       {/* Rutas alternativas (clicables para cambiar de camino) */}
       {routeAlternatives.map((alt, idx) => {
         if (idx === selectedRouteIdx || !alt?.polyline?.length) return null;
-        const badgeRatios = [0.5, 0.35, 0.68];
-        const ratio = badgeRatios[idx % badgeRatios.length];
-        const badgePos = alt.polyline[Math.floor(alt.polyline.length * ratio)] || alt.polyline[0];
         return (
-          <div key={`alt-route-${idx}`}>
-            <Polyline
-              positions={alt.polyline}
-              pathOptions={{ color: '#64748b', weight: 5, opacity: 0.72 }}
-              eventHandlers={{ click: () => onSelectRoute?.(idx) }}
-            />
-            {badgePos && (
-              <Marker
-                position={badgePos}
-                icon={createRouteLabelIcon(alt.durationMin, alt.distanceKm, false, alt.travelMode)}
-                eventHandlers={{ click: () => onSelectRoute?.(idx) }}
-              />
-            )}
-          </div>
+          <Polyline
+            key={`alt-route-${idx}`}
+            positions={alt.polyline}
+            pathOptions={{ color: '#64748b', weight: 5, opacity: 0.72 }}
+            eventHandlers={{ click: () => onSelectRoute?.(idx) }}
+          />
         );
       })}
 
@@ -528,14 +517,6 @@ export default function RadarMap({
               />
             );
           })}
-          {routeAlternatives.length > 1 && route.polyline.length > 2 && (
-            <Marker
-              position={
-                route.polyline[Math.floor(route.polyline.length * 0.5)] || route.polyline[0]
-              }
-              icon={createRouteLabelIcon(route.durationMin, route.distanceKm, true, route.travelMode)}
-            />
-          )}
         </>
       )}
 
