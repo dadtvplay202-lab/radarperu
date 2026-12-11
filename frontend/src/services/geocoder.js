@@ -121,12 +121,40 @@ function parseCoordinates(query) {
   ];
 }
 
+export function parseBlockQuery(query) {
+  const raw = String(query || '').trim();
+  // Forma 1: "carlos izaguirre cuadra 2" o "av. arequipa cdra. 15, lince"
+  let m = raw.match(/^(.*?)\s+\b(?:cuadra|cdra\.?|cda\.?)\s*(\d{1,2})\b(.*)$/i);
+  if (m) {
+    const street = expandAbbreviations(m[1].replace(/[,;-]+$/, '').trim());
+    const block = Number(m[2]);
+    const tail = m[3].replace(/^[\s,;-]+/, '').trim();
+    if (street.length >= 3 && block >= 1 && block <= 99) {
+      return { street, block, tail };
+    }
+  }
+  // Forma 2: "cuadra 2 de carlos izaguirre"
+  m = raw.match(/^\b(?:cuadra|cdra\.?|cda\.?)\s*(\d{1,2})\s+(?:de\s+)?(.+)$/i);
+  if (m) {
+    const block = Number(m[1]);
+    const street = expandAbbreviations(m[2].trim());
+    if (street.length >= 3 && block >= 1 && block <= 99) {
+      return { street, block, tail: '' };
+    }
+  }
+  return null;
+}
+
 export function describeSearchHint(query) {
   const cross = parseIntersectionQuery(query);
   if (cross) {
     return `No encontré el cruce de "${cross.streetA}" con "${cross.streetB}". Revisa los nombres o toca 📍 y márcalo en el mapa.`;
   }
-  return 'Sin resultados. Prueba con calle y número (ej. Av. Caminos del Inca 729), un cruce ("universitaria con izaguirre") o toca 📍 en el mapa.';
+  const block = parseBlockQuery(query);
+  if (block) {
+    return `No encontré "${block.street} cuadra ${block.block}". Prueba agregando el distrito (ej. "${block.street} cuadra ${block.block}, Los Olivos") o toca 📍 en el mapa.`;
+  }
+  return 'Sin resultados. Prueba con calle y cuadra (ej. Carlos Izaguirre cuadra 2), número (Av. Caminos del Inca 729), cruce ("universitaria con izaguirre") o toca 📍 en el mapa.';
 }
 
 /* ------------------------------------------------------------------ */
@@ -485,6 +513,73 @@ export async function searchPlacesPeru(query, bias = null) {
       searchNominatim(expanded, bias),
     ]);
     return remember(rankResults(loose, trimmed, bias, { minFraction: 1 }));
+  }
+
+  // 1.5. Búsqueda por cuadra peruana (ej. "carlos izaguirre cuadra 2" -> numeración 200-299)
+  const blockInfo = parseBlockQuery(trimmed);
+  if (blockInfo) {
+    const { street, block, tail } = blockInfo;
+    const minNum = block * 100;
+    const maxNum = minNum + 99;
+    const midNum = minNum + 50;
+    const suffix = tail ? `, ${tail}` : '';
+    const qMid = `${street} ${midNum}${suffix}`;
+    const qStart = `${street} ${minNum}${suffix}`;
+
+    const blockHits = await collectResults([
+      searchTomTom(qMid, bias),
+      searchTomTom(qStart, bias),
+      searchPhoton(qMid, bias),
+      searchNominatim(qMid, bias),
+      searchNominatim(qStart, bias),
+    ]);
+
+    const streetTokens = significantTokens(`${street} ${tail}`);
+    const seen = new Set();
+    const scoredBlocks = [];
+
+    for (const item of blockHits) {
+      if (!Number.isFinite(item.lat) || !Number.isFinite(item.lng)) continue;
+      const coordKey = `${item.lat.toFixed(4)}|${item.lng.toFixed(4)}`;
+      const labelKey = normalizeText(item.label);
+      if (seen.has(coordKey) || seen.has(labelKey)) continue;
+      seen.add(coordKey);
+      seen.add(labelKey);
+
+      const normLabel = normalizeText(item.label);
+      const matched = streetTokens.filter((t) => normLabel.includes(t)).length;
+      const fraction = streetTokens.length ? matched / streetTokens.length : 1;
+      if (fraction < 0.5) continue;
+
+      // Buscar números de puerta en la etiqueta (evitando códigos postales de 5 dígitos)
+      const nums = (normLabel.match(/\b\d{1,4}\b/g) || []).map(Number);
+      const inBlock = nums.some((n) => n >= minNum && n <= maxNum);
+      const nearBlock = !inBlock && nums.some((n) => n >= minNum - 50 && n <= maxNum + 50);
+      const distanceM = bias ? haversineMeters(bias.lat, bias.lng, item.lat, item.lng) : null;
+
+      const score =
+        fraction * 2 +
+        (inBlock ? 2.2 : nearBlock ? 0.5 : -0.4) +
+        (SOURCE_BONUS[item.source] || 0) -
+        (distanceM !== null ? Math.min(distanceM / 60000, 0.5) : 0);
+
+      scoredBlocks.push({
+        ...item,
+        note: inBlock
+          ? `Cuadra ${block} (numeración ${minNum}–${maxNum})`
+          : `Referencia cercana a cuadra ${block}`,
+        distanceKm: distanceM !== null ? Number((distanceM / 1000).toFixed(1)) : null,
+        score,
+      });
+    }
+
+    if (scoredBlocks.length) {
+      const top = scoredBlocks
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 6)
+        .map(({ score, ...rest }) => rest);
+      return remember(top);
+    }
   }
 
   // 2. Dirección, comercio o lugar: proveedores en paralelo

@@ -153,6 +153,24 @@ export default function App() {
 
   const [gpsActive, setGpsActive] = useState(false);
   const [followGps, setFollowGps] = useState(true);
+  const [recenterGpsKey, setRecenterGpsKey] = useState(0);
+  const [fabMenuOpen, setFabMenuOpen] = useState(false);
+
+  // Ocultar listas desplegables de Punto A / B al hacer clic fuera de los buscadores
+  useEffect(() => {
+    const handleOutsideClick = (event) => {
+      if (!event.target?.closest?.('.search-box, .search-results')) {
+        setOriginResults([]);
+        setDestResults([]);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('touchstart', handleOutsideClick, { passive: true });
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('touchstart', handleOutsideClick);
+    };
+  }, []);
   const [userPosition, setUserPosition] = useState(null);
   const watchIdRef = useRef(null);
   const lastWarnedRadarRef = useRef(null);
@@ -1350,6 +1368,15 @@ export default function App() {
     startGpsWatch();
   };
 
+  const handleCenterGps = () => {
+    if (!gpsActive) {
+      startGpsWatch();
+      return;
+    }
+    setFollowGps(true);
+    setRecenterGpsKey((k) => k + 1);
+  };
+
   const handleStartTrip = () => {
     if (!route) return;
     if (!startGpsWatch()) return;
@@ -1911,14 +1938,50 @@ export default function App() {
     }
   };
 
+  const buildCurrentLocationOption = () => ({
+    id: '__current_gps__',
+    isCurrentGps: true,
+    label: 'Tu ubicación',
+    note: 'Usar ubicación GPS actual',
+  });
+
   const showRecentPlaces = (target) => {
     const q = target === 'origin' ? originQuery : destQuery;
     const suggestions = getSyncedSuggestions(q);
-    if (!suggestions.length) return;
+    const items = q.trim()
+      ? suggestions
+      : [buildCurrentLocationOption(), ...suggestions];
     if (target === 'origin') {
-      setOriginResults(suggestions);
+      setDestResults([]);
+      setOriginResults(items);
     } else {
-      setDestResults(suggestions);
+      setOriginResults([]);
+      setDestResults(items);
+    }
+  };
+
+  const handleSelectCurrentLocation = async (target) => {
+    setOriginResults([]);
+    setDestResults([]);
+    setSearchNote('');
+    const coords = userPosition || (await resolveCurrentOrigin());
+    const gpsPlace = {
+      lat: Number(coords.lat),
+      lng: Number(coords.lng),
+      label: 'Tu ubicación',
+    };
+    if (target === 'origin') {
+      resetDirections();
+      setOrigin(gpsPlace);
+      setOriginQuery('Tu ubicación');
+      showToast('Salida fijada en tu ubicación GPS');
+    } else {
+      resetDirections();
+      setDestination(gpsPlace);
+      setDestQuery('Tu ubicación');
+      setPreviewPlace(gpsPlace);
+      setFollowGps(false);
+      setMobileSheetOpen(false);
     }
   };
 
@@ -2128,6 +2191,42 @@ export default function App() {
       showToast(`No se pudo publicar: ${err.message}`);
     }
   };
+
+  const handleMoveOrigin = useCallback(
+    (lat, lng) => {
+      const updated = {
+        ...(origin || {}),
+        lat: Number(lat),
+        lng: Number(lng),
+        label: origin?.label || `Salida (${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)})`,
+      };
+      setOrigin(updated);
+      showToast('Punto de salida ajustado en el mapa');
+      if (route && destination) {
+        calculateRoute(updated, destination);
+      }
+    },
+    [origin, route, destination, calculateRoute, showToast]
+  );
+
+  const handleMoveDestination = useCallback(
+    (lat, lng) => {
+      const updated = {
+        ...(destination || {}),
+        lat: Number(lat),
+        lng: Number(lng),
+        label: destination?.label || `Llegada (${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)})`,
+      };
+      setDestination(updated);
+      if (route) {
+        showToast('Destino ajustado — recalculando ruta...');
+        calculateRoute(originQuery.trim() && origin ? origin : null, updated);
+      } else {
+        showToast('Banderita reubicada — toca "Cómo llegar" para trazar la ruta');
+      }
+    },
+    [destination, route, originQuery, origin, calculateRoute, showToast]
+  );
 
   const handleConfirmRadar = async (id) => {
     try {
@@ -2391,8 +2490,15 @@ export default function App() {
               <ul className="search-results">
                 {originResults.map((place) => (
                   <li key={place.id}>
-                    <button type="button" onClick={() => handleSelectOrigin(place)}>
-                      <MapPin size={15} />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        place.isCurrentGps
+                          ? handleSelectCurrentLocation('origin')
+                          : handleSelectOrigin(place)
+                      }
+                    >
+                      {place.isCurrentGps ? <LocateFixed size={15} /> : <MapPin size={15} />}
                       <span className="result-text">
                         {place.label}
                         {place.note && <small className="result-note">{place.note}</small>}
@@ -2441,8 +2547,15 @@ export default function App() {
               <ul className="search-results">
                 {destResults.map((place) => (
                   <li key={place.id}>
-                    <button type="button" onClick={() => handleSelectDestination(place)}>
-                      <Navigation size={15} />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        place.isCurrentGps
+                          ? handleSelectCurrentLocation('dest')
+                          : handleSelectDestination(place)
+                      }
+                    >
+                      {place.isCurrentGps ? <LocateFixed size={15} /> : <Navigation size={15} />}
                       <span className="result-text">
                         {place.label}
                         {place.note && <small className="result-note">{place.note}</small>}
@@ -2698,8 +2811,10 @@ export default function App() {
         <RadarMap
           center={LIMA_CENTER}
           previewPlace={previewPlace}
+          gpsActive={gpsActive}
           userPosition={userPosition}
           followGps={followGps}
+          recenterGpsKey={recenterGpsKey}
           drivingView={drivingMode || tripActive}
           tripActive={tripActive}
           radars={visibleRadars}
@@ -2710,6 +2825,8 @@ export default function App() {
           onSelectRoute={handleSelectRouteAlternative}
           origin={origin && origin.label !== 'Mi ubicación GPS' ? origin : null}
           destination={destination}
+          onMoveOrigin={handleMoveOrigin}
+          onMoveDestination={handleMoveDestination}
           onConfirmRadar={handleConfirmRadar}
           onReportRemovedRadar={handleReportRemovedRadar}
           onConfirmTrafficIncident={handleConfirmTrafficIncident}
@@ -2748,86 +2865,126 @@ export default function App() {
 
         {/* Botones flotantes táctiles para Android / tablet y giro de mapa */}
         <div className="floating-controls">
-          <div className="rotate-controls" title="Girar mapa (en celular también con 2 dedos; en PC con Shift + mouse)">
+          <div className={`fab-menu-items ${fabMenuOpen ? 'open' : ''}`}>
+            <div className="rotate-controls" title="Girar mapa (en celular también con 2 dedos; en PC con Shift + mouse)">
+              <button
+                type="button"
+                className="fab fab-sm map-rotate-button"
+                onClick={() => {
+                  setAutoRotateGps(false);
+                  setBearing((b) => b - 30);
+                }}
+                aria-label="Girar mapa a la izquierda"
+                title="Girar izquierda (-30°)"
+              >
+                <RotateCcw size={18} />
+              </button>
+              <button
+                type="button"
+                className={`fab fab-sm ${autoRotateGps && gpsActive ? 'fab-active' : ''}`}
+                onClick={() => {
+                  if (bearing !== 0) {
+                    setBearing(0);
+                    showToast('Mapa orientado al Norte');
+                  } else {
+                    setAutoRotateGps((v) => {
+                      const next = !v;
+                      showToast(next ? 'Auto-giro GPS activado' : 'Auto-giro GPS desactivado');
+                      return next;
+                    });
+                  }
+                  setFabMenuOpen(false);
+                }}
+                aria-label="Restablecer Norte / Auto-giro GPS"
+                title="Tocar para orientar al Norte (o activar auto-giro GPS)"
+              >
+                <Compass
+                  size={20}
+                  style={{ transform: `rotate(${bearing}deg)`, transition: 'transform 0.2s ease' }}
+                />
+              </button>
+              <button
+                type="button"
+                className="fab fab-sm map-rotate-button"
+                onClick={() => {
+                  setAutoRotateGps(false);
+                  setBearing((b) => b + 30);
+                }}
+                aria-label="Girar mapa a la derecha"
+                title="Girar derecha (+30°)"
+              >
+                <RotateCw size={18} />
+              </button>
+            </div>
+
             <button
               type="button"
-              className="fab fab-sm map-rotate-button"
+              className={`fab ${isRecordingVoice ? 'fab-recording' : 'fab-mic'}`}
               onClick={() => {
-                setAutoRotateGps(false);
-                setBearing((b) => b - 30);
+                toggleVoiceRecording();
+                setFabMenuOpen(false);
               }}
-              aria-label="Girar mapa a la izquierda"
-              title="Girar izquierda (-30°)"
+              title={
+                isRecordingVoice
+                  ? 'Detener y enviar reporte de voz'
+                  : 'Grabar reporte por voz (cámara, policía, accidente)'
+              }
             >
-              <RotateCcw size={18} />
+              {isRecordingVoice ? <Square size={20} /> : <Mic size={22} />}
             </button>
             <button
               type="button"
-              className={`fab fab-sm ${autoRotateGps && gpsActive ? 'fab-active' : ''}`}
+              className={`fab ${gpsActive ? 'fab-active' : ''}`}
               onClick={() => {
-                if (bearing !== 0) {
-                  setBearing(0);
-                  showToast('Mapa orientado al Norte');
-                } else {
-                  setAutoRotateGps((v) => {
-                    const next = !v;
-                    showToast(next ? 'Auto-giro GPS activado' : 'Auto-giro GPS desactivado');
-                    return next;
-                  });
-                }
+                handleCenterGps();
+                setFabMenuOpen(false);
               }}
-              aria-label="Restablecer Norte / Auto-giro GPS"
-              title="Tocar para orientar al Norte (o activar auto-giro GPS)"
+              title={gpsActive ? 'Centrar en mi ubicación GPS' : 'Activar GPS'}
             >
-              <Compass
-                size={20}
-                style={{ transform: `rotate(${bearing}deg)`, transition: 'transform 0.2s ease' }}
-              />
+              <LocateFixed size={22} />
             </button>
             <button
               type="button"
-              className="fab fab-sm map-rotate-button"
+              className="fab"
               onClick={() => {
-                setAutoRotateGps(false);
-                setBearing((b) => b + 30);
+                setMapPickTarget('report');
+                showToast('Toca el mapa donde deseas reportar el radar');
+                setFabMenuOpen(false);
               }}
-              aria-label="Girar mapa a la derecha"
-              title="Girar derecha (+30°)"
+              title="Reportar en el mapa"
             >
-              <RotateCw size={18} />
+              <MapPinPlus size={22} />
             </button>
           </div>
 
           <button
             type="button"
-            className={`fab ${isRecordingVoice ? 'fab-recording' : 'fab-mic'}`}
-            onClick={toggleVoiceRecording}
+            className={`fab fab-menu-toggle ${fabMenuOpen ? 'open' : ''} ${
+              isRecordingVoice ? 'fab-recording' : ''
+            }`}
+            onClick={() => {
+              if (isRecordingVoice) {
+                toggleVoiceRecording();
+              } else {
+                setFabMenuOpen((v) => !v);
+              }
+            }}
+            aria-label={
+              isRecordingVoice
+                ? 'Detener grabación de voz'
+                : fabMenuOpen
+                  ? 'Cerrar menú de herramientas'
+                  : 'Abrir menú de herramientas'
+            }
             title={
               isRecordingVoice
                 ? 'Detener y enviar reporte de voz'
-                : 'Grabar reporte por voz (cámara, policía, accidente)'
+                : fabMenuOpen
+                  ? 'Ocultar controles'
+                  : 'Herramientas del mapa'
             }
           >
-            {isRecordingVoice ? <Square size={20} /> : <Mic size={22} />}
-          </button>
-          <button
-            type="button"
-            className={`fab ${gpsActive ? 'fab-active' : ''}`}
-            onClick={toggleGps}
-            title="Activar / centrar GPS"
-          >
-            <LocateFixed size={22} />
-          </button>
-          <button
-            type="button"
-            className="fab"
-            onClick={() => {
-              setMapPickTarget('report');
-              showToast('Toca el mapa donde deseas reportar el radar');
-            }}
-            title="Reportar en el mapa"
-          >
-            <MapPinPlus size={22} />
+            {isRecordingVoice ? <Square size={20} /> : fabMenuOpen ? <X size={22} /> : <Menu size={22} />}
           </button>
         </div>
 

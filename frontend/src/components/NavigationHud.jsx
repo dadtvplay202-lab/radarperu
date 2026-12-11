@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { AlertTriangle, Compass, Navigation, OctagonAlert } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Compass, Navigation, OctagonAlert, X } from 'lucide-react';
 import { formatDistance, formatDuration } from '../services/navigation';
 import { VOICE_STARTED_EVENT } from '../services/voice';
 
@@ -23,6 +23,85 @@ const TRAFFIC_ALERT_LABELS = {
   weather: '🌧️ Clima adverso',
 };
 
+function SwipeDismissBar({ children, onDismiss }) {
+  const dragRef = useRef({ active: false, startX: 0, startY: 0, dx: 0, dy: 0 });
+  const [offset, setOffset] = useState({ x: 0, y: 0, dragging: false });
+
+  const startDrag = (clientX, clientY, target) => {
+    if (target?.closest?.('button, a, input')) return;
+    dragRef.current = { active: true, startX: clientX, startY: clientY, dx: 0, dy: 0 };
+    setOffset({ x: 0, y: 0, dragging: true });
+  };
+
+  const moveDrag = (clientX, clientY) => {
+    if (!dragRef.current.active) return;
+    const dx = clientX - dragRef.current.startX;
+    const dy = clientY - dragRef.current.startY;
+    dragRef.current.dx = dx;
+    dragRef.current.dy = dy;
+    setOffset({ x: dx, y: dy, dragging: true });
+  };
+
+  const endDrag = () => {
+    if (!dragRef.current.active) return;
+    const { dx, dy } = dragRef.current;
+    dragRef.current.active = false;
+    if (Math.hypot(dx, dy) >= 55) {
+      setOffset({ x: 0, y: 0, dragging: false });
+      onDismiss();
+    } else {
+      setOffset({ x: 0, y: 0, dragging: false });
+    }
+  };
+
+  const dist = Math.hypot(offset.x, offset.y);
+  const opacity = offset.dragging ? Math.max(0.25, 1 - dist / 140) : 1;
+
+  return (
+    <div
+      className="hud-route-bar hud-route-bar-dismissible"
+      style={{
+        transform: `translate3d(${offset.x}px, ${offset.y}px, 0)`,
+        opacity,
+        transition: offset.dragging ? 'none' : 'transform 0.2s ease, opacity 0.2s ease',
+      }}
+      onTouchStart={(e) => {
+        const t = e.touches?.[0];
+        if (t) startDrag(t.clientX, t.clientY, e.target);
+      }}
+      onTouchMove={(e) => {
+        const t = e.touches?.[0];
+        if (t && dragRef.current.active) {
+          moveDrag(t.clientX, t.clientY);
+        }
+      }}
+      onTouchEnd={endDrag}
+      onTouchCancel={endDrag}
+      onPointerDown={(e) => {
+        if (e.pointerType === 'touch') return;
+        startDrag(e.clientX, e.clientY, e.target);
+      }}
+      onPointerMove={(e) => {
+        if (e.pointerType === 'touch') return;
+        moveDrag(e.clientX, e.clientY);
+      }}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+    >
+      <button
+        type="button"
+        className="hud-bar-close"
+        onClick={onDismiss}
+        aria-label="Cerrar aviso"
+        title="Cerrar"
+      >
+        <X size={14} />
+      </button>
+      {children}
+    </div>
+  );
+}
+
 export default function NavigationHud({
   gpsActive,
   userPosition,
@@ -43,6 +122,7 @@ export default function NavigationHud({
   onNextStep,
 }) {
   const [spokenMessage, setSpokenMessage] = useState('');
+  const [routeBarVisible, setRouteBarVisible] = useState(false);
 
   useEffect(() => {
     let hideTimer;
@@ -58,6 +138,17 @@ export default function NavigationHud({
       clearTimeout(hideTimer);
     };
   }, []);
+
+  // Mostrar la tarjeta de ruta al cambiar ruta/indicación y ocultarla automáticamente a los 10 s
+  useEffect(() => {
+    if (!route) {
+      setRouteBarVisible(false);
+      return undefined;
+    }
+    setRouteBarVisible(true);
+    const timer = setTimeout(() => setRouteBarVisible(false), 10_000);
+    return () => clearTimeout(timer);
+  }, [route, stepIndex, nextStep?.instruction]);
 
   const speedKmh = userPosition?.speedKmh ?? 0;
   const isSpeeding = gpsActive && activeSpeedLimit > 0 && speedKmh > activeSpeedLimit;
@@ -119,14 +210,14 @@ export default function NavigationHud({
       )}
 
       {spokenMessage && (
-        <div className="hud-route-bar">
+        <SwipeDismissBar onDismiss={() => setSpokenMessage('')}>
           <div className="hud-instruction">{spokenMessage}</div>
-        </div>
+        </SwipeDismissBar>
       )}
 
-      {/* Indicaciones de ruta */}
-      {route && (
-        <div className="hud-route-bar">
+      {/* Indicaciones de ruta (deslizable / cerrable y se oculta a los 10 s) */}
+      {route && routeBarVisible && (
+        <SwipeDismissBar onDismiss={() => setRouteBarVisible(false)}>
           {!tripActive && !spokenMessage && (
             <div className="hud-instruction">
               <Navigation size={18} />
@@ -178,7 +269,7 @@ export default function NavigationHud({
               </div>
             )}
           </div>
-        </div>
+        </SwipeDismissBar>
       )}
 
       {onGetDirections && (

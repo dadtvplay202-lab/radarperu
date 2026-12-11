@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Circle,
   MapContainer,
@@ -247,21 +247,101 @@ function createRouteLabelIcon(durationMin, distanceKm, isSelected, travelMode = 
   });
 }
 
-function createTrafficIcon(category) {
+const TRAFFIC_PIN_DIMS = {
+  sm: { size: 14, anchor: 7, popup: -7 },
+  md: { size: 18, anchor: 9, popup: -9 },
+  lg: { size: 22, anchor: 11, popup: -11 },
+};
+
+function createTrafficIcon(category, tier = 'sm') {
   const meta = TRAFFIC_META[category] || TRAFFIC_META.congestion;
+  const { size, anchor, popup } = TRAFFIC_PIN_DIMS[tier] || TRAFFIC_PIN_DIMS.sm;
   return L.divIcon({
     className: 'custom-traffic-icon',
-    html: `<div class="radar-pin traffic-pin" style="background:${meta.color}"><span>${meta.badge}</span></div>`,
-    iconSize: [24, 24],
-    iconAnchor: [12, 12],
-    popupAnchor: [0, -12],
+    html: `<div class="radar-pin traffic-pin traffic-pin-${tier}" style="background:${meta.color}"><span>${meta.badge}</span></div>`,
+    iconSize: [size, size],
+    iconAnchor: [anchor, anchor],
+    popupAnchor: [0, popup],
   });
 }
 
+const trafficIcons = Object.fromEntries(
+  Object.keys(TRAFFIC_META).map((cat) => [
+    cat,
+    {
+      sm: createTrafficIcon(cat, 'sm'),
+      md: createTrafficIcon(cat, 'md'),
+      lg: createTrafficIcon(cat, 'lg'),
+    },
+  ])
+);
+
+function TrafficMarkers({ incidents, onConfirmTrafficIncident, onClearTrafficIncident }) {
+  const map = useMap();
+  const [zoom, setZoom] = useState(() => map.getZoom());
+
+  useEffect(() => {
+    const onZoom = () => setZoom(map.getZoom());
+    map.on('zoomend', onZoom);
+    return () => map.off('zoomend', onZoom);
+  }, [map]);
+
+  const tier = getRadarSizeTier(zoom);
+
+  return incidents.map((inc, idx) => {
+    const tMeta = TRAFFIC_META[inc.category] || TRAFFIC_META.congestion;
+    const iconSet = trafficIcons[inc.category] || trafficIcons.congestion;
+    return (
+      <Marker
+        key={`traffic-${inc.id || idx}-${tier}`}
+        position={[Number(inc.latitude), Number(inc.longitude)]}
+        icon={iconSet[tier] || iconSet.sm}
+      >
+        <Popup>
+          <div className="radar-popup">
+            <span className="popup-tag" style={{ background: tMeta.color }}>
+              {tMeta.label} ({inc.source === 'tomtom' ? 'TomTom' : 'Comunidad'})
+            </span>
+            {inc.road_name && <h4>{inc.road_name}</h4>}
+            <p className="popup-desc">{inc.description}</p>
+            {inc.source !== 'tomtom' && inc.id && (onConfirmTrafficIncident || onClearTrafficIncident) && (
+              <div className="popup-actions">
+                {onConfirmTrafficIncident && (
+                  <button
+                    type="button"
+                    className="btn-confirm-popup"
+                    onClick={() => onConfirmTrafficIncident(inc.id)}
+                  >
+                    Confirmar (+30d)
+                  </button>
+                )}
+                {onClearTrafficIncident && (
+                  <button
+                    type="button"
+                    className="btn-removed-popup"
+                    onClick={() => onClearTrafficIncident(inc.id)}
+                  >
+                    Ya no está
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </Popup>
+      </Marker>
+    );
+  });
+}
+
+const USER_PAN_RECENTER_MS = 10000;
+
 function MapController({
   center,
+  gpsActive,
+  userPosition,
   previewPlace,
   followGps,
+  recenterGpsKey,
   drivingView,
   tripActive,
   routePolyline,
@@ -270,41 +350,152 @@ function MapController({
   onZoomChange,
 }) {
   const map = useMap();
+  const userPausedUntilRef = useRef(0);
+  const recenterTimerRef = useRef(null);
+  const isProgrammaticMoveRef = useRef(false);
+  const latestStateRef = useRef({ gpsActive, userPosition, followGps, drivingView, tripActive });
+  latestStateRef.current = { gpsActive, userPosition, followGps, drivingView, tripActive };
+
+  const moveToGpsPosition = (pos, isDriving, isTrip) => {
+    if (!pos) return;
+    let targetLat = pos.lat;
+    let targetLng = pos.lng;
+
+    // En modo conducción/viaje, desplazar la cámara ~65 m adelante para ver más ruta y ubicar el auto abajo
+    if ((isDriving || isTrip) && typeof pos.heading === 'number' && !Number.isNaN(pos.heading)) {
+      const rad = (pos.heading * Math.PI) / 180;
+      const offsetMeters = isTrip ? 65 : 85;
+      targetLat += (Math.cos(rad) * offsetMeters) / 111320;
+      targetLng +=
+        (Math.sin(rad) * offsetMeters) / (111320 * Math.cos((pos.lat * Math.PI) / 180));
+    }
+
+    const desiredZoom = isTrip ? 18 : isDriving ? 17 : 16;
+    isProgrammaticMoveRef.current = true;
+    if (map.getZoom() < desiredZoom) {
+      map.setView([targetLat, targetLng], Math.max(map.getZoom(), desiredZoom), {
+        animate: true,
+      });
+    } else {
+      map.panTo([targetLat, targetLng], { animate: true, duration: 0.35 });
+    }
+    setTimeout(() => {
+      isProgrammaticMoveRef.current = false;
+    }, 450);
+  };
+
+  // Detectar movimientos del usuario en el mapa: pausar seguimiento GPS y recentrar tras 30 s sin moverse
+  useEffect(() => {
+    const clearRecenterTimer = () => {
+      if (recenterTimerRef.current) {
+        clearTimeout(recenterTimerRef.current);
+        recenterTimerRef.current = null;
+      }
+    };
+
+    const markUserInteraction = () => {
+      if (isProgrammaticMoveRef.current) return;
+      const { gpsActive: active, userPosition: gpsPos } = latestStateRef.current;
+      if (!active || !gpsPos) return;
+
+      userPausedUntilRef.current = Date.now() + USER_PAN_RECENTER_MS;
+      clearRecenterTimer();
+      recenterTimerRef.current = setTimeout(() => {
+        recenterTimerRef.current = null;
+        userPausedUntilRef.current = 0;
+        const cur = latestStateRef.current;
+        if (cur.gpsActive && cur.userPosition) {
+          moveToGpsPosition(cur.userPosition, cur.drivingView, cur.tripActive);
+        }
+      }, USER_PAN_RECENTER_MS);
+    };
+
+    const container = map.getContainer();
+    const onUserZoomStart = () => {
+      if (!isProgrammaticMoveRef.current) {
+        markUserInteraction();
+      }
+    };
+
+    map.on('dragstart', markUserInteraction);
+    map.on('drag', markUserInteraction);
+    map.on('dragend', markUserInteraction);
+    map.on('zoomstart', onUserZoomStart);
+    map.on('zoomend', onUserZoomStart);
+    container.addEventListener('wheel', markUserInteraction, { passive: true });
+    container.addEventListener('touchmove', markUserInteraction, { passive: true });
+
+    return () => {
+      clearRecenterTimer();
+      map.off('dragstart', markUserInteraction);
+      map.off('drag', markUserInteraction);
+      map.off('dragend', markUserInteraction);
+      map.off('zoomstart', onUserZoomStart);
+      map.off('zoomend', onUserZoomStart);
+      container.removeEventListener('wheel', markUserInteraction);
+      container.removeEventListener('touchmove', markUserInteraction);
+    };
+  }, [map]);
+
+  // Al iniciar viaje o apagar/encender GPS, limpiar la pausa manual para centrar de inmediato
+  useEffect(() => {
+    if (!gpsActive) {
+      userPausedUntilRef.current = 0;
+      if (recenterTimerRef.current) {
+        clearTimeout(recenterTimerRef.current);
+        recenterTimerRef.current = null;
+      }
+    }
+  }, [gpsActive]);
+
+  useEffect(() => {
+    if (recenterGpsKey > 0 && gpsActive && userPosition) {
+      userPausedUntilRef.current = 0;
+      if (recenterTimerRef.current) {
+        clearTimeout(recenterTimerRef.current);
+        recenterTimerRef.current = null;
+      }
+      moveToGpsPosition(userPosition, drivingView, tripActive);
+    }
+  }, [recenterGpsKey]);
+
+  useEffect(() => {
+    if (tripActive && gpsActive && userPosition) {
+      userPausedUntilRef.current = 0;
+      if (recenterTimerRef.current) {
+        clearTimeout(recenterTimerRef.current);
+        recenterTimerRef.current = null;
+      }
+      moveToGpsPosition(userPosition, drivingView, true);
+    }
+  }, [tripActive]);
 
   useEffect(() => {
     if (previewPlace) {
+      isProgrammaticMoveRef.current = true;
       map.setView([previewPlace.lat, previewPlace.lng], Math.max(map.getZoom(), 16));
+      setTimeout(() => {
+        isProgrammaticMoveRef.current = false;
+      }, 450);
     }
   }, [map, previewPlace]);
 
   useEffect(() => {
     if (followGps && center) {
-      let targetLat = center.lat;
-      let targetLng = center.lng;
-
-      // En modo conducción/viaje, desplazar la cámara ~65 m adelante para ver más ruta y ubicar el auto abajo
-      if ((drivingView || tripActive) && typeof center.heading === 'number' && !Number.isNaN(center.heading)) {
-        const rad = (center.heading * Math.PI) / 180;
-        const offsetMeters = tripActive ? 65 : 85;
-        targetLat += (Math.cos(rad) * offsetMeters) / 111320;
-        targetLng +=
-          (Math.sin(rad) * offsetMeters) / (111320 * Math.cos((center.lat * Math.PI) / 180));
+      if (Date.now() < userPausedUntilRef.current) {
+        return;
       }
-
-      const desiredZoom = tripActive ? 18 : drivingView ? 17 : 16;
-      if (map.getZoom() < desiredZoom) {
-        map.setView([targetLat, targetLng], Math.max(map.getZoom(), desiredZoom), {
-          animate: true,
-        });
-      } else {
-        map.panTo([targetLat, targetLng], { animate: true, duration: 0.35 });
-      }
+      moveToGpsPosition(center, drivingView, tripActive);
     }
   }, [center, followGps, drivingView, tripActive, map]);
 
   useEffect(() => {
     if (routePolyline && routePolyline.length > 1 && !followGps && !tripActive) {
+      isProgrammaticMoveRef.current = true;
       map.fitBounds(routePolyline, { padding: [48, 48] });
+      setTimeout(() => {
+        isProgrammaticMoveRef.current = false;
+      }, 450);
     }
   }, [routePolyline, followGps, tripActive, map]);
 
@@ -351,8 +542,10 @@ function MapClickHandler({ onMapClick }) {
 export default function RadarMap({
   center,
   previewPlace,
+  gpsActive = false,
   userPosition,
   followGps,
+  recenterGpsKey = 0,
   drivingView = false,
   tripActive = false,
   radars,
@@ -363,6 +556,8 @@ export default function RadarMap({
   onSelectRoute,
   origin,
   destination,
+  onMoveOrigin,
+  onMoveDestination,
   onConfirmRadar,
   onReportRemovedRadar,
   onConfirmTrafficIncident,
@@ -412,8 +607,11 @@ export default function RadarMap({
 
       <MapController
         center={userPosition || origin || center}
+        gpsActive={gpsActive}
+        userPosition={userPosition}
         previewPlace={previewPlace}
         followGps={followGps}
+        recenterGpsKey={recenterGpsKey}
         drivingView={drivingView}
         tripActive={tripActive}
         routePolyline={route?.polyline}
@@ -453,23 +651,55 @@ export default function RadarMap({
         </>
       )}
 
-      {/* Origen, Destino y ruta OSRM */}
+      {/* Origen, Destino y ruta OSRM (arrastrables para ajuste exacto) */}
       {origin && (
-        <Marker position={[origin.lat, origin.lng]} icon={originIcon}>
+        <Marker
+          position={[origin.lat, origin.lng]}
+          icon={originIcon}
+          draggable={Boolean(onMoveOrigin)}
+          eventHandlers={
+            onMoveOrigin
+              ? {
+                  dragend: (e) => {
+                    const pos = e.target.getLatLng();
+                    onMoveOrigin(pos.lat, pos.lng);
+                  },
+                }
+              : undefined
+          }
+        >
           <Popup>
             <strong>Punto de salida</strong>
             <br />
             {origin.label}
+            <br />
+            <small>Puedes arrastrar este punto para ajustarlo</small>
           </Popup>
         </Marker>
       )}
 
       {destination && (
-        <Marker position={[destination.lat, destination.lng]} icon={destinationIcon}>
+        <Marker
+          position={[destination.lat, destination.lng]}
+          icon={destinationIcon}
+          draggable={Boolean(onMoveDestination)}
+          eventHandlers={
+            onMoveDestination
+              ? {
+                  dragend: (e) => {
+                    const pos = e.target.getLatLng();
+                    onMoveDestination(pos.lat, pos.lng);
+                  },
+                }
+              : undefined
+          }
+        >
           <Popup>
             <strong>Punto de llegada</strong>
             <br />
             {destination.label}
+            <br />
+            <small>Arrastra la banderita para ubicar el punto exacto</small>
           </Popup>
         </Marker>
       )}
@@ -608,49 +838,13 @@ export default function RadarMap({
       }} />
 
       {/* Incidentes de tráfico comunitario en vivo (y TomTom) */}
-      {showTrafficLayer &&
-        trafficIncidents.map((inc, idx) => {
-          const tMeta = TRAFFIC_META[inc.category] || TRAFFIC_META.congestion;
-          return (
-            <Marker
-              key={`traffic-${inc.id || idx}`}
-              position={[Number(inc.latitude), Number(inc.longitude)]}
-              icon={createTrafficIcon(inc.category)}
-            >
-              <Popup>
-                <div className="radar-popup">
-                  <span className="popup-tag" style={{ background: tMeta.color }}>
-                    {tMeta.label} ({inc.source === 'tomtom' ? 'TomTom' : 'Comunidad'})
-                  </span>
-                  {inc.road_name && <h4>{inc.road_name}</h4>}
-                  <p className="popup-desc">{inc.description}</p>
-                  {inc.source !== 'tomtom' && inc.id && (onConfirmTrafficIncident || onClearTrafficIncident) && (
-                    <div className="popup-actions">
-                      {onConfirmTrafficIncident && (
-                        <button
-                          type="button"
-                          className="btn-confirm-popup"
-                          onClick={() => onConfirmTrafficIncident(inc.id)}
-                        >
-                          Confirmar (+30d)
-                        </button>
-                      )}
-                      {onClearTrafficIncident && (
-                        <button
-                          type="button"
-                          className="btn-removed-popup"
-                          onClick={() => onClearTrafficIncident(inc.id)}
-                        >
-                          Ya no está
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </Popup>
-            </Marker>
-          );
-        })}
+      {showTrafficLayer && (
+        <TrafficMarkers
+          incidents={trafficIncidents}
+          onConfirmTrafficIncident={onConfirmTrafficIncident}
+          onClearTrafficIncident={onClearTrafficIncident}
+        />
+      )}
     </MapContainer>
   );
 }
