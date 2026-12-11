@@ -82,20 +82,38 @@ function formatLastSeen(dateStr) {
   }
 }
 
-function createRadarIcon({ color, badge }, draggable = false) {
+function getRadarSizeTier(zoom) {
+  if (zoom >= 15) return 'lg';
+  if (zoom >= 13) return 'md';
+  return 'sm';
+}
+
+const PIN_DIMS = {
+  sm: { size: 16, anchor: 8, popup: -8 },
+  md: { size: 21, anchor: 10.5, popup: -10 },
+  lg: { size: 26, anchor: 13, popup: -13 },
+};
+
+function createRadarIcon({ color, badge }, draggable = false, tier = 'md') {
+  const { size, anchor, popup } = PIN_DIMS[tier] || PIN_DIMS.md;
   return L.divIcon({
     className: 'custom-radar-icon',
-    html: `<div class="radar-pin ${draggable ? 'radar-pin-draggable' : ''}" style="background:${color}"><span>${badge}</span></div>`,
-    iconSize: [22, 22],
-    iconAnchor: [11, 11],
-    popupAnchor: [0, -11],
+    html: `<div class="radar-pin radar-pin-${tier} ${draggable ? 'radar-pin-draggable' : ''}" style="background:${color}"><span>${badge}</span></div>`,
+    iconSize: [size, size],
+    iconAnchor: [anchor, anchor],
+    popupAnchor: [0, popup],
   });
 }
 
 const radarIcons = Object.fromEntries(
   Object.entries(RADAR_META).map(([type, meta]) => [
     type,
-    { normal: createRadarIcon(meta), draggable: createRadarIcon(meta, true) },
+    {
+      sm: createRadarIcon(meta, false, 'sm'),
+      md: createRadarIcon(meta, false, 'md'),
+      lg: createRadarIcon(meta, false, 'lg'),
+      draggable: createRadarIcon(meta, true, 'lg'),
+    },
   ])
 );
 
@@ -152,8 +170,10 @@ function RadarMarkers({ radars, repositionMode, renderRadar }) {
     });
   }, [map, radars, repositionMode, viewport]);
 
+  const sizeTier = getRadarSizeTier(viewport.zoom);
+
   return groups.map(({ key, radar, position, icon, title }) => radar
-    ? renderRadar(radar, position)
+    ? renderRadar(radar, position, sizeTier)
     : (
       <Marker
         key={key}
@@ -520,7 +540,7 @@ export default function RadarMap({
       )}
 
       {/* Radares y controles */}
-      <RadarMarkers radars={radars} repositionMode={repositionMode} renderRadar={(radar, position) => {
+      <RadarMarkers radars={radars} repositionMode={repositionMode} renderRadar={(radar, position, sizeTier = 'md') => {
         const meta = RADAR_META[radar.type] || RADAR_META.speed_camera;
         const vMeta = VERIFICATION_META[radar.verification_status] || VERIFICATION_META.pending;
         const icons = radarIcons[radar.type] || radarIcons.speed_camera;
@@ -528,7 +548,7 @@ export default function RadarMap({
           <Marker
             key={radar.id}
             position={position}
-            icon={repositionMode ? icons.draggable : icons.normal}
+            icon={repositionMode ? icons.draggable : (icons[sizeTier] || icons.md)}
             draggable={repositionMode}
             eventHandlers={
               repositionMode

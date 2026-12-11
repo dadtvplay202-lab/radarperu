@@ -781,6 +781,46 @@ export default function App() {
     }
   }, [showToast]);
 
+  // Mostrar cámaras/peajes progresivamente al ampliar el mapa o cuando la ruta pasa por ahí
+  const visibleRadars = useMemo(() => {
+    if (!radars.length) return [];
+    if (repositionMode) return radars;
+
+    // 1. Con ruta activa: siempre mostrar los que están sobre/cerca de la ruta (<= 300 m)
+    //    y si el usuario amplía a nivel de calle (zoom >= 14), mostrar también los cercanos en vista.
+    if (route?.polyline?.length) {
+      if (mapZoom >= 14) return radars;
+      const sampleStep = Math.max(1, Math.floor(route.polyline.length / 100));
+      return radars.filter((radar) => {
+        const lat = Number(radar.latitude);
+        const lng = Number(radar.longitude);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+        for (let i = 0; i < route.polyline.length; i += sampleStep) {
+          const [pLat, pLng] = route.polyline[i];
+          if (haversineMeters(lat, lng, pLat, pLng) <= 300) return true;
+        }
+        return false;
+      });
+    }
+
+    // 2. Sin ruta pero con GPS activo: mostrar los cercanos al vehículo (<= 2.5 km) o si zoom >= 13
+    if (gpsActive && userPosition) {
+      if (mapZoom >= 13) return radars;
+      return radars.filter(
+        (radar) =>
+          haversineMeters(
+            userPosition.lat,
+            userPosition.lng,
+            Number(radar.latitude),
+            Number(radar.longitude)
+          ) <= 2500
+      );
+    }
+
+    // 3. Explorando el mapa sin ruta ni GPS: aparecen al ampliar (zoom >= 12)
+    return mapZoom >= 12 ? radars : [];
+  }, [radars, repositionMode, route, gpsActive, userPosition, mapZoom]);
+
   // Mostrar incidentes de tráfico solo cerca de la ruta, del GPS o con zoom cercano
   const visibleTrafficIncidents = useMemo(() => {
     if (!showTrafficLayer || !trafficIncidents.length) return [];
@@ -2631,7 +2671,7 @@ export default function App() {
           followGps={followGps}
           drivingView={drivingMode || tripActive}
           tripActive={tripActive}
-          radars={radars}
+          radars={visibleRadars}
           trafficIncidents={visibleTrafficIncidents}
           route={liveDisplayRoute}
           routeAlternatives={routeAlternatives}

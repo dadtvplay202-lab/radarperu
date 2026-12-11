@@ -2669,3 +2669,27 @@ body,
   color: #64748b;
   font-style: italic;
 }
+
+/* Escalado progresivo de íconos según el zoom del mapa */
+.radar-pin.radar-pin-sm {
+  width: 16px;
+  height: 16px;
+  font-size: 9px;
+  border-width: 1.5px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.radar-pin.radar-pin-md {
+  width: 21px;
+  height: 21px;
+  font-size: 11px;
+  border-width: 1.5px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
+}
+
+.radar-pin.radar-pin-lg {
+  width: 26px;
+  height: 26px;
+  font-size: 13px;
+  border-width: 2px;
+}
