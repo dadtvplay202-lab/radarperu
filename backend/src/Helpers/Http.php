@@ -13,7 +13,7 @@ final class Http
     {
         header("Access-Control-Allow-Origin: {$allowedOrigin}");
         header('Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS');
-        header('Access-Control-Allow-Headers: Content-Type, Authorization');
+        header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Admin-Pin, X-User-Email');
         header('Content-Type: application/json; charset=utf-8');
     }
 

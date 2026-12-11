@@ -313,8 +313,12 @@ final class AdminController
         // Usuarios con correo Gmail conectado
         $users = [];
         try {
+            $col = $this->db->query("SHOW COLUMNS FROM user_sync_profiles LIKE 'can_move_radars'")->fetch();
+            if (!$col) {
+                $this->db->exec('ALTER TABLE user_sync_profiles ADD COLUMN can_move_radars TINYINT(1) NOT NULL DEFAULT 0 AFTER timeline_json');
+            }
             $usersStmt = $this->db->query(
-                'SELECT email, display_name, saved_places_json, updated_at
+                'SELECT email, display_name, saved_places_json, can_move_radars, updated_at
                  FROM user_sync_profiles
                  ORDER BY updated_at DESC
                  LIMIT 100'
@@ -333,6 +337,7 @@ final class AdminController
                     'email' => $row['email'],
                     'display_name' => $row['display_name'],
                     'saved_places_count' => $savedCount,
+                    'can_move_radars' => (bool) ($row['can_move_radars'] ?? false),
                     'updated_at' => $row['updated_at'],
                 ];
             }
@@ -750,6 +755,46 @@ final class AdminController
         $del->execute([':id' => $id]);
 
         Http::json(['ok' => true, 'message' => 'Audio eliminado correctamente.']);
+    }
+
+    public function setUserRadarPermission(): void
+    {
+        $this->assertAdminPin();
+        $body = Http::readJsonBody();
+        $email = mb_strtolower(trim((string) ($body['email'] ?? '')));
+        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            Http::error('Correo Gmail inválido.', 422);
+        }
+
+        $canMove = !empty($body['can_move_radars']) ? 1 : 0;
+
+        try {
+            $col = $this->db->query("SHOW COLUMNS FROM user_sync_profiles LIKE 'can_move_radars'")->fetch();
+            if (!$col) {
+                $this->db->exec('ALTER TABLE user_sync_profiles ADD COLUMN can_move_radars TINYINT(1) NOT NULL DEFAULT 0 AFTER timeline_json');
+            }
+        } catch (\Throwable $e) {
+            // Ignorar si ya existe o no tiene permiso ALTER
+        }
+
+        $stmt = $this->db->prepare(
+            'INSERT INTO user_sync_profiles (email, saved_places_json, timeline_json, can_move_radars)
+             VALUES (:email, "[]", "[]", :can_move)
+             ON DUPLICATE KEY UPDATE can_move_radars = VALUES(can_move_radars)'
+        );
+        $stmt->execute([
+            ':email' => mb_substr($email, 0, 150),
+            ':can_move' => $canMove,
+        ]);
+
+        Http::json([
+            'ok' => true,
+            'email' => $email,
+            'can_move_radars' => $canMove === 1,
+            'message' => $canMove === 1
+                ? "Permiso activado: {$email} ahora puede mover radares."
+                : "Permiso retirado a {$email}.",
+        ]);
     }
 
     public function submitTripRating(): void

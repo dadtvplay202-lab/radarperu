@@ -129,6 +129,8 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $adminController->recordTelemetry();
 } elseif ($uriPath === '/api/admin/overview' && $method === 'GET') {
     $adminController->overview();
+} elseif ($uriPath === '/api/admin/users/radar-permission' && $method === 'POST') {
+    $adminController->setUserRadarPermission();
 } elseif ($uriPath === '/api/voice-reports' && $method === 'POST') {
     $adminController->submitVoiceReport();
 } elseif (preg_match('#^/api/admin/voice-reports/(\d+)/approve$#', $uriPath, $matches) === 1 && $method === 'POST') {

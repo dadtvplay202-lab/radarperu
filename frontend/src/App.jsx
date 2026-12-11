@@ -222,6 +222,7 @@ export default function App() {
   const [routeError, setRouteError] = useState('');
 
   const [repositionMode, setRepositionMode] = useState(false);
+  const [canMoveRadars, setCanMoveRadars] = useState(false);
   const [bearing, setBearing] = useState(0);
   const [autoRotateGps, setAutoRotateGps] = useState(true);
   const [mapZoom, setMapZoom] = useState(13);
@@ -351,6 +352,8 @@ export default function App() {
   useEffect(() => {
     if (!gmailAccount?.email) {
       skipAutoSyncRef.current = false;
+      setCanMoveRadars(false);
+      setRepositionMode(false);
       return;
     }
     let active = true;
@@ -358,6 +361,7 @@ export default function App() {
     fetchSyncProfile(gmailAccount.email)
       .then((res) => {
         if (!active || !res?.ok) return;
+        setCanMoveRadars(Boolean(res.profile?.can_move_radars));
         const cloudPlaces = res.profile?.saved_places || [];
         const cloudTimeline = res.profile?.timeline || [];
         if (res.exists && cloudPlaces.length) {
@@ -435,6 +439,7 @@ export default function App() {
     setSyncingPlaces(true);
     try {
       const res = await fetchSyncProfile(cleanEmail);
+      setCanMoveRadars(Boolean(res?.profile?.can_move_radars));
       const cloudPlaces = res?.profile?.saved_places || [];
       const cloudTimeline = res?.profile?.timeline || [];
       const mergedPlaces = mergeCloudAndLocalPlaces(cloudPlaces, savedPlaces);
@@ -475,6 +480,7 @@ export default function App() {
     setSyncingPlaces(true);
     try {
       const res = await fetchSyncProfile(gmailAccount.email);
+      setCanMoveRadars(Boolean(res?.profile?.can_move_radars));
       const mergedPlaces = mergeCloudAndLocalPlaces(
         res?.profile?.saved_places || [],
         savedPlaces
@@ -2176,14 +2182,18 @@ export default function App() {
   };
 
   const handleMoveRadar = async (id, lat, lng) => {
+    if (!canMoveRadars || !gmailAccount?.email) {
+      showToast('No tienes permiso para mover radares');
+      return;
+    }
     setRadars((prev) =>
       prev.map((r) => (r.id === id ? { ...r, latitude: lat, longitude: lng } : r))
     );
     try {
-      await updateRadarLocation(id, lat, lng);
+      await updateRadarLocation(id, lat, lng, gmailAccount.email);
       showToast('Ubicación exacta guardada en MySQL');
-    } catch {
-      showToast('Error al guardar nueva ubicación en MySQL');
+    } catch (err) {
+      showToast(err?.message || 'No tienes permiso para mover radares');
       loadData();
     }
   };
@@ -2592,24 +2602,26 @@ export default function App() {
               <span>Voz {voiceAlerts ? 'ON' : 'OFF'}</span>
             </button>
 
-            <button
-              type="button"
-              className={`action-btn ${repositionMode ? 'active' : ''}`}
-              onClick={() => {
-                setRepositionMode((v) => {
-                  const next = !v;
-                  showToast(
-                    next
-                      ? 'Modo reubicación activo: arrastra cualquier cámara con el mouse'
-                      : 'Modo reubicación desactivado'
-                  );
-                  return next;
-                });
-              }}
-            >
-              <Move size={18} />
-              <span>{repositionMode ? 'Finalizar reubicación' : 'Mover radares'}</span>
-            </button>
+            {canMoveRadars && (
+              <button
+                type="button"
+                className={`action-btn ${repositionMode ? 'active' : ''}`}
+                onClick={() => {
+                  setRepositionMode((v) => {
+                    const next = !v;
+                    showToast(
+                      next
+                        ? 'Modo reubicación activo: arrastra cualquier cámara con el mouse'
+                        : 'Modo reubicación desactivado'
+                    );
+                    return next;
+                  });
+                }}
+              >
+                <Move size={18} />
+                <span>{repositionMode ? 'Finalizar reubicación' : 'Mover radares'}</span>
+              </button>
+            )}
 
             <button
               type="button"

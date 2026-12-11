@@ -16,7 +16,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import { CircleMarker, MapContainer, Popup, TileLayer } from 'react-leaflet';
-import { approveVoiceReport, deleteVoiceReport, fetchAdminOverview, rejectVoiceReport } from '../services/api';
+import {
+  approveVoiceReport,
+  deleteVoiceReport,
+  fetchAdminOverview,
+  rejectVoiceReport,
+  setUserRadarPermission,
+} from '../services/api';
 
 const PERM_LABEL = {
   granted: 'Sí',
@@ -68,6 +74,8 @@ export default function AdminPage() {
   const [tab, setTab] = useState('devices'); // 'devices' | 'users' | 'map' | 'voice'
   const [voiceEdits, setVoiceEdits] = useState({});
   const [busyVoiceId, setBusyVoiceId] = useState(null);
+  const [busyUserEmail, setBusyUserEmail] = useState('');
+  const [newAllowedEmail, setNewAllowedEmail] = useState('');
 
   const loadOverview = async (pinToUse) => {
     setLoading(true);
@@ -159,6 +167,27 @@ export default function AdminPage() {
     } finally {
       setBusyVoiceId(null);
     }
+  };
+
+  const handleToggleUserRadarPermission = async (email, nextAllowed) => {
+    setBusyUserEmail(email);
+    setError('');
+    try {
+      await setUserRadarPermission(email, nextAllowed, unlockedPin);
+      await loadOverview(unlockedPin);
+    } catch (err) {
+      setError(err.message || 'No se pudo actualizar el permiso del usuario');
+    } finally {
+      setBusyUserEmail('');
+    }
+  };
+
+  const handleAuthorizeNewEmail = async (e) => {
+    e.preventDefault();
+    const clean = newAllowedEmail.trim().toLowerCase();
+    if (!clean.includes('@')) return;
+    await handleToggleUserRadarPermission(clean, true);
+    setNewAllowedEmail('');
   };
 
   return (
@@ -330,11 +359,23 @@ export default function AdminPage() {
 
             {tab === 'users' && (
               <div className="admin-page-list">
+                <form onSubmit={handleAuthorizeNewEmail} className="admin-pin-row" style={{ marginBottom: 10 }}>
+                  <input
+                    type="email"
+                    placeholder="Autorizar correo Gmail para mover radares..."
+                    value={newAllowedEmail}
+                    onChange={(e) => setNewAllowedEmail(e.target.value)}
+                  />
+                  <button type="submit" className="btn-primary" disabled={Boolean(busyUserEmail)}>
+                    Autorizar
+                  </button>
+                </form>
+
                 {users.length === 0 ? (
                   <p className="empty-hint">Aún no hay correos Gmail sincronizados.</p>
                 ) : (
                   users.map((u) => (
-                    <div key={u.email} className="admin-item">
+                    <div key={u.email} className={`admin-item ${u.can_move_radars ? 'online' : ''}`}>
                       <div className="admin-item-top">
                         <span className="admin-dev-title">
                           <Mail size={15} />
@@ -346,6 +387,22 @@ export default function AdminPage() {
                       </div>
                       <div className="admin-item-meta">
                         <span>Última sincronización: {u.updated_at}</span>
+                        <div className="admin-voice-actions" style={{ marginTop: 6 }}>
+                          <button
+                            type="button"
+                            className={u.can_move_radars ? 'btn-removed-popup' : 'btn-primary'}
+                            disabled={busyUserEmail === u.email}
+                            onClick={() =>
+                              handleToggleUserRadarPermission(u.email, !u.can_move_radars)
+                            }
+                          >
+                            {busyUserEmail === u.email
+                              ? 'Guardando...'
+                              : u.can_move_radars
+                                ? '🔓 Autorizado mover radares (Quitar permiso)'
+                                : '🔒 Dar permiso para mover radares'}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))

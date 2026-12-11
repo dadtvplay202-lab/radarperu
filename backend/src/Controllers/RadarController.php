@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace RadarPeru\Controllers;
 
 use PDO;
+use RadarPeru\Config\Env;
 use RadarPeru\Helpers\Http;
 
 /**
@@ -232,8 +233,38 @@ final class RadarController
         ]);
     }
 
+    private function assertCanMoveRadars(): void
+    {
+        // 1. Permitir siempre si viene el PIN de administrador
+        $expectedPin = (string) Env::get('ADMIN_PIN', 'radarperu2026');
+        $providedPin = trim((string) ($_SERVER['HTTP_X_ADMIN_PIN'] ?? ''));
+        if ($expectedPin !== '' && $providedPin !== '' && hash_equals($expectedPin, $providedPin)) {
+            return;
+        }
+
+        // 2. Permitir si el correo Gmail está autorizado en user_sync_profiles.can_move_radars = 1
+        $email = mb_strtolower(trim((string) ($_SERVER['HTTP_X_USER_EMAIL'] ?? '')));
+        if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            try {
+                $stmt = $this->db->prepare(
+                    'SELECT can_move_radars FROM user_sync_profiles WHERE email = :email LIMIT 1'
+                );
+                $stmt->execute([':email' => $email]);
+                $allowed = (int) ($stmt->fetchColumn() ?: 0);
+                if ($allowed === 1) {
+                    return;
+                }
+            } catch (\Throwable $e) {
+                // Si la columna aún no existe, denegar
+            }
+        }
+
+        Http::error('No tienes permiso para mover radares. Solicita acceso al administrador.', 403);
+    }
+
     public function updateLocation(int $id): void
     {
+        $this->assertCanMoveRadars();
         $body = Http::readJsonBody();
         $lat = $body['latitude'] ?? null;
         $lng = $body['longitude'] ?? null;

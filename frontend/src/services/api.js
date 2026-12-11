@@ -122,9 +122,14 @@ export async function uploadRadarPhoto(id, file) {
   return data;
 }
 
-export async function updateRadarLocation(id, latitude, longitude) {
+export async function updateRadarLocation(id, latitude, longitude, userEmail = '') {
+  const headers = {};
+  if (userEmail) {
+    headers['X-User-Email'] = String(userEmail).trim().toLowerCase();
+  }
   return request(`/radars/${id}`, {
     method: 'PATCH',
+    headers,
     body: JSON.stringify({ latitude, longitude }),
   });
 }
@@ -255,6 +260,19 @@ export async function deleteVoiceReport(id, adminPin) {
     headers: {
       'X-Admin-Pin': String(adminPin || '').trim(),
     },
+  });
+}
+
+export async function setUserRadarPermission(email, canMoveRadars, adminPin) {
+  return request('/admin/users/radar-permission', {
+    method: 'POST',
+    headers: {
+      'X-Admin-Pin': String(adminPin || '').trim(),
+    },
+    body: JSON.stringify({
+      email: String(email || '').trim().toLowerCase(),
+      can_move_radars: Boolean(canMoveRadars),
+    }),
   });
 }
 

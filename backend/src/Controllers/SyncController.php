@@ -28,11 +28,16 @@ final class SyncController
                     display_name VARCHAR(100) NULL,
                     saved_places_json LONGTEXT NOT NULL,
                     timeline_json LONGTEXT NULL,
+                    can_move_radars TINYINT(1) NOT NULL DEFAULT 0,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                     INDEX idx_sync_email (email)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
             );
+            $col = $this->db->query("SHOW COLUMNS FROM user_sync_profiles LIKE 'can_move_radars'")->fetch();
+            if (!$col) {
+                $this->db->exec('ALTER TABLE user_sync_profiles ADD COLUMN can_move_radars TINYINT(1) NOT NULL DEFAULT 0 AFTER timeline_json');
+            }
         } catch (\Throwable $e) {
             // Si el usuario MySQL no tiene permiso CREATE, la tabla debe existir vía schema.sql
         }
@@ -52,7 +57,7 @@ final class SyncController
         $email = $this->normalizeEmail((string) ($_GET['email'] ?? ''));
 
         $stmt = $this->db->prepare(
-            'SELECT email, display_name, saved_places_json, timeline_json, updated_at
+            'SELECT email, display_name, saved_places_json, timeline_json, can_move_radars, updated_at
              FROM user_sync_profiles
              WHERE email = :email
              LIMIT 1'
@@ -69,6 +74,7 @@ final class SyncController
                     'display_name' => null,
                     'saved_places' => [],
                     'timeline' => [],
+                    'can_move_radars' => false,
                     'updated_at' => null,
                 ],
             ]);
@@ -85,6 +91,7 @@ final class SyncController
                 'display_name' => $row['display_name'],
                 'saved_places' => is_array($savedPlaces) ? $savedPlaces : [],
                 'timeline' => is_array($timeline) ? $timeline : [],
+                'can_move_radars' => (bool) ($row['can_move_radars'] ?? false),
                 'updated_at' => $row['updated_at'],
             ],
         ]);
