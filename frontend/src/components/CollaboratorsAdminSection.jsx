@@ -123,7 +123,7 @@ export default function CollaboratorsAdminSection({ adminPin }) {
       {error && <p className="error-text">{error}</p>}
 
       {/* KPIs principales */}
-      <div className="admin-kpis-grid">
+      <div className="admin-kpi-grid">
         <div className="admin-kpi">
           <Crown size={18} />
           <strong>{kpis.premium_collaborators ?? 0}</strong>

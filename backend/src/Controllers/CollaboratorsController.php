@@ -26,6 +26,7 @@ final class CollaboratorsController
         try {
             $cols = [
                 'user_code' => 'ALTER TABLE user_sync_profiles ADD COLUMN user_code VARCHAR(24) NULL AFTER id',
+                'can_move_radars' => 'ALTER TABLE user_sync_profiles ADD COLUMN can_move_radars TINYINT(1) NOT NULL DEFAULT 0 AFTER timeline_json',
                 'plan_tier' => 'ALTER TABLE user_sync_profiles ADD COLUMN plan_tier ENUM("free","premium") NOT NULL DEFAULT "free" AFTER can_move_radars',
                 'submissions_suspended' => 'ALTER TABLE user_sync_profiles ADD COLUMN submissions_suspended TINYINT(1) NOT NULL DEFAULT 0 AFTER plan_tier',
                 'total_km' => 'ALTER TABLE user_sync_profiles ADD COLUMN total_km DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER submissions_suspended',
@@ -189,80 +190,111 @@ final class CollaboratorsController
         $statusFilter = trim((string) ($_GET['status'] ?? 'pending'));
         $typeFilter = trim((string) ($_GET['type'] ?? 'all'));
 
-        $premiumCount = (int) $this->db
-            ->query('SELECT COUNT(*) FROM user_sync_profiles WHERE plan_tier = "premium"')
-            ->fetchColumn();
-
-        $kpiRow = $this->db->query(
-            'SELECT COUNT(*) AS total_received,
-                    SUM(CASE WHEN status = "approved" THEN 1 ELSE 0 END) AS total_approved,
-                    SUM(CASE WHEN status = "pending" THEN 1 ELSE 0 END) AS total_pending,
-                    SUM(CASE WHEN status = "rejected" THEN 1 ELSE 0 END) AS total_rejected
-             FROM collaborator_contributions'
-        )->fetch() ?: [];
-
-        // Ranking de colaboradores (priorizando aportes validados y tasa de aprobación)
-        $usersStmt = $this->db->query(
-            'SELECT u.id, u.user_code, u.email, u.display_name, u.plan_tier,
-                    u.submissions_suspended, u.can_move_radars, u.total_km, u.streets_identified,
-                    u.created_at,
-                    COALESCE(SUM(CASE WHEN c.status = "approved" THEN 1 ELSE 0 END), 0) AS approved_count,
-                    COALESCE(SUM(CASE WHEN c.status = "rejected" THEN 1 ELSE 0 END), 0) AS rejected_count,
-                    COALESCE(SUM(CASE WHEN c.status = "pending" THEN 1 ELSE 0 END), 0) AS pending_count
-             FROM user_sync_profiles u
-             LEFT JOIN collaborator_contributions c ON c.user_email = u.email
-             GROUP BY u.id
-             ORDER BY approved_count DESC, (approved_count - rejected_count * 2) DESC, u.created_at ASC
-             LIMIT 100'
-        );
-
+        $premiumCount = 0;
+        $kpiRow = [];
         $ranking = [];
-        foreach ($usersStmt->fetchAll() as $row) {
-            $approved = (int) $row['approved_count'];
-            $rejected = (int) $row['rejected_count'];
-            $pending = (int) $row['pending_count'];
-            $decided = $approved + $rejected;
-            $accuracyPct = $decided > 0 ? (int) round(($approved / $decided) * 100) : 100;
+        $contributions = [];
 
-            $ranking[] = [
-                'id' => (int) $row['id'],
-                'user_code' => $row['user_code'] ?: sprintf('RP-%04d', (int) $row['id']),
-                'email' => $row['email'],
-                'display_name' => $row['display_name'] ?: explode('@', (string) $row['email'])[0],
-                'plan_tier' => $row['plan_tier'] === 'premium' ? 'premium' : 'free',
-                'submissions_suspended' => (int) $row['submissions_suspended'] === 1,
-                'can_move_radars' => (int) $row['can_move_radars'] === 1,
-                'total_km' => (float) $row['total_km'],
-                'streets_identified' => (int) $row['streets_identified'],
-                'approved_count' => $approved,
-                'rejected_count' => $rejected,
-                'pending_count' => $pending,
-                'accuracy_pct' => $accuracyPct,
-                'badge' => $this->computeBadge($approved, $rejected),
-                'created_at' => $row['created_at'],
-            ];
+        try {
+            $premiumCount = (int) $this->db
+                ->query('SELECT COUNT(*) FROM user_sync_profiles WHERE plan_tier = "premium"')
+                ->fetchColumn();
+
+            $kpiRow = $this->db->query(
+                'SELECT COUNT(*) AS total_received,
+                        SUM(CASE WHEN status = "approved" THEN 1 ELSE 0 END) AS total_approved,
+                        SUM(CASE WHEN status = "pending" THEN 1 ELSE 0 END) AS total_pending,
+                        SUM(CASE WHEN status = "rejected" THEN 1 ELSE 0 END) AS total_rejected
+                 FROM collaborator_contributions'
+            )->fetch() ?: [];
+
+            // Obtener usuarios y estadísticas sin expresiones con alias en ORDER BY (compatible con MySQL 8 estricto)
+            $usersRows = $this->db->query(
+                'SELECT id, user_code, email, display_name, plan_tier,
+                        submissions_suspended, can_move_radars, total_km, streets_identified,
+                        created_at
+                 FROM user_sync_profiles
+                 ORDER BY created_at ASC
+                 LIMIT 200'
+            )->fetchAll();
+
+            $countsByEmail = [];
+            $aggRows = $this->db->query(
+                'SELECT user_email,
+                        SUM(CASE WHEN status = "approved" THEN 1 ELSE 0 END) AS approved_count,
+                        SUM(CASE WHEN status = "rejected" THEN 1 ELSE 0 END) AS rejected_count,
+                        SUM(CASE WHEN status = "pending" THEN 1 ELSE 0 END) AS pending_count
+                 FROM collaborator_contributions
+                 WHERE user_email IS NOT NULL AND user_email <> ""
+                 GROUP BY user_email'
+            )->fetchAll();
+            foreach ($aggRows as $agg) {
+                $countsByEmail[mb_strtolower((string) $agg['user_email'])] = [
+                    'approved' => (int) ($agg['approved_count'] ?? 0),
+                    'rejected' => (int) ($agg['rejected_count'] ?? 0),
+                    'pending' => (int) ($agg['pending_count'] ?? 0),
+                ];
+            }
+
+            foreach ($usersRows as $row) {
+                $emailKey = mb_strtolower((string) $row['email']);
+                $c = $countsByEmail[$emailKey] ?? ['approved' => 0, 'rejected' => 0, 'pending' => 0];
+                $approved = $c['approved'];
+                $rejected = $c['rejected'];
+                $pending = $c['pending'];
+                $decided = $approved + $rejected;
+                $accuracyPct = $decided > 0 ? (int) round(($approved / $decided) * 100) : 100;
+
+                $ranking[] = [
+                    'id' => (int) $row['id'],
+                    'user_code' => $row['user_code'] ?: sprintf('RP-%04d', (int) $row['id']),
+                    'email' => $row['email'],
+                    'display_name' => $row['display_name'] ?: explode('@', (string) $row['email'])[0],
+                    'plan_tier' => $row['plan_tier'] === 'premium' ? 'premium' : 'free',
+                    'submissions_suspended' => (int) $row['submissions_suspended'] === 1,
+                    'can_move_radars' => (int) $row['can_move_radars'] === 1,
+                    'total_km' => (float) $row['total_km'],
+                    'streets_identified' => (int) $row['streets_identified'],
+                    'approved_count' => $approved,
+                    'rejected_count' => $rejected,
+                    'pending_count' => $pending,
+                    'accuracy_pct' => $accuracyPct,
+                    'badge' => $this->computeBadge($approved, $rejected),
+                    'created_at' => $row['created_at'],
+                ];
+            }
+
+            usort($ranking, static function (array $a, array $b): int {
+                if ($b['approved_count'] !== $a['approved_count']) {
+                    return $b['approved_count'] <=> $a['approved_count'];
+                }
+                return $b['accuracy_pct'] <=> $a['accuracy_pct'];
+            });
+
+            // Centro de revisión de aportes
+            $sql = 'SELECT id, contribution_code, user_email, user_plan, target_type, item_type,
+                           target_id, title, description, latitude, longitude, speed_limit_kmh,
+                           photo_url, status, auto_published, reviewed_at, created_at
+                    FROM collaborator_contributions
+                    WHERE 1 = 1';
+            $params = [];
+
+            if (in_array($statusFilter, ['pending', 'approved', 'rejected'], true)) {
+                $sql .= ' AND status = :status';
+                $params[':status'] = $statusFilter;
+            }
+            if ($typeFilter !== '' && $typeFilter !== 'all') {
+                $sql .= ' AND item_type = :itype';
+                $params[':itype'] = $typeFilter;
+            }
+            $sql .= ' ORDER BY id DESC LIMIT 100';
+
+            $cStmt = $this->db->prepare($sql);
+            $cStmt->execute($params);
+            $contributions = $cStmt->fetchAll();
+        } catch (\Throwable $e) {
+            Http::error('Error cargando colaboradores: ' . $e->getMessage(), 500);
         }
-
-        // Centro de revisión de aportes
-        $sql = 'SELECT id, contribution_code, user_email, user_plan, target_type, item_type,
-                       target_id, title, description, latitude, longitude, speed_limit_kmh,
-                       photo_url, status, auto_published, reviewed_at, created_at
-                FROM collaborator_contributions
-                WHERE 1 = 1';
-        $params = [];
-
-        if (in_array($statusFilter, ['pending', 'approved', 'rejected'], true)) {
-            $sql .= ' AND status = :status';
-            $params[':status'] = $statusFilter;
-        }
-        if ($typeFilter !== '' && $typeFilter !== 'all') {
-            $sql .= ' AND item_type = :itype';
-            $params[':itype'] = $typeFilter;
-        }
-        $sql .= ' ORDER BY id DESC LIMIT 100';
-
-        $cStmt = $this->db->prepare($sql);
-        $cStmt->execute($params);
 
         Http::json([
             'ok' => true,
@@ -274,7 +306,7 @@ final class CollaboratorsController
                 'total_rejected' => (int) ($kpiRow['total_rejected'] ?? 0),
             ],
             'ranking' => $ranking,
-            'contributions' => $cStmt->fetchAll(),
+            'contributions' => $contributions,
         ]);
     }
 
