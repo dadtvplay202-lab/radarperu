@@ -13,6 +13,7 @@ import L from 'leaflet';
 import 'leaflet-rotate';
 import { formatDuration } from '../services/navigation';
 import { getTomTomTrafficConfig } from '../services/trafficTomTom';
+import PlacesMapLayers from './PlacesMapLayers';
 
 const RADAR_META = {
   speed_camera: { label: 'Cámara fija', color: '#ef4444', badge: '📷' },
@@ -590,6 +591,17 @@ export default function RadarMap({
   onZoomChange,
   onMapClick,
   showTrafficLayer,
+  showFuelLayer = false,
+  showParkingLayer = false,
+  showAssistanceLayer = false,
+  fuelStations = [],
+  parkingLots = [],
+  roadsideServices = [],
+  onConfirmFuel,
+  onUpdateFuelPrices,
+  onUpdateParkingAvailability,
+  onConfirmAssistance,
+  onNavigateToPlace,
 }) {
   const tomtom = getTomTomTrafficConfig();
 
@@ -874,6 +886,22 @@ export default function RadarMap({
           onClearTrafficIncident={onClearTrafficIncident}
         />
       )}
+
+      {/* Mapa de Grifos, Estacionamientos y Asistencia Vehicular */}
+      <PlacesMapLayers
+        showFuel={showFuelLayer}
+        showParking={showParkingLayer}
+        showAssistance={showAssistanceLayer}
+        fuelStations={fuelStations}
+        parkingLots={parkingLots}
+        roadsideServices={roadsideServices}
+        userPosition={userPosition}
+        onConfirmFuel={onConfirmFuel}
+        onUpdateFuelPrices={onUpdateFuelPrices}
+        onUpdateParkingAvailability={onUpdateParkingAvailability}
+        onConfirmAssistance={onConfirmAssistance}
+        onNavigateToPlace={onNavigateToPlace}
+      />
     </MapContainer>
   );
 }

@@ -19,10 +19,12 @@ import {
 import { CircleMarker, MapContainer, Popup, TileLayer } from 'react-leaflet';
 import {
   approveVoiceReport,
+  deleteLearnedStreet,
   deleteVoiceReport,
   fetchAdminOverview,
   rejectVoiceReport,
   setUserRadarPermission,
+  verifyLearnedStreet,
 } from '../services/api';
 import CollaboratorsAdminSection from './CollaboratorsAdminSection';
 
@@ -78,6 +80,9 @@ export default function AdminPage() {
   const [busyVoiceId, setBusyVoiceId] = useState(null);
   const [busyUserEmail, setBusyUserEmail] = useState('');
   const [newAllowedEmail, setNewAllowedEmail] = useState('');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [mapLayer, setMapLayer] = useState('both'); // 'tracks' | 'streets' | 'both'
+  const [busyStreetId, setBusyStreetId] = useState(null);
 
   const loadOverview = async (pinToUse) => {
     setLoading(true);
@@ -103,11 +108,14 @@ export default function AdminPage() {
   const devices = data?.devices || [];
   const users = data?.users || [];
   const recentTracks = data?.recent_tracks || [];
+  const learnedStreets = data?.learned_streets || [];
   const voiceReports = data?.voice_reports || [];
   const tripRatings = data?.trip_ratings || [];
   const mapCenter = recentTracks.length
     ? [Number(recentTracks[0].latitude), Number(recentTracks[0].longitude)]
-    : [-12.046374, -77.042793];
+    : learnedStreets.length
+      ? [Number(learnedStreets[0].latitude), Number(learnedStreets[0].longitude)]
+      : [-12.046374, -77.042793];
 
   const getVoiceDraft = (vr) =>
     voiceEdits[vr.id] || {
@@ -192,38 +200,54 @@ export default function AdminPage() {
     setNewAllowedEmail('');
   };
 
-  return (
-    <div className="admin-page-shell">
-      <header className="admin-page-header">
-        <div className="admin-page-brand">
-          <ShieldCheck size={22} />
-          <div>
-            <h1>Panel Admin — Radar Perú</h1>
-            <span>Dispositivos activos, cuentas Gmail y permisos</span>
+  const handleVerifyStreet = async (st) => {
+    setBusyStreetId(st.id);
+    setError('');
+    try {
+      await verifyLearnedStreet(st.id, unlockedPin);
+      await loadOverview(unlockedPin);
+    } catch (err) {
+      setError(err.message || 'No se pudo verificar la calle');
+    } finally {
+      setBusyStreetId(null);
+    }
+  };
+
+  const handleDeleteStreet = async (st) => {
+    if (!window.confirm(`¿Eliminar "${st.street_name || 'esta vía'}" del servidor?`)) {
+      return;
+    }
+    setBusyStreetId(st.id);
+    setError('');
+    try {
+      await deleteLearnedStreet(st.id, unlockedPin);
+      await loadOverview(unlockedPin);
+    } catch (err) {
+      setError(err.message || 'No se pudo eliminar la calle');
+    } finally {
+      setBusyStreetId(null);
+    }
+  };
+
+  if (!data) {
+    return (
+      <div className="admin-page-shell">
+        <header className="admin-page-header">
+          <div className="admin-page-brand">
+            <ShieldCheck size={22} />
+            <div>
+              <h1>Panel Admin — Radar Perú</h1>
+              <span>Dispositivos activos, cuentas Gmail y permisos</span>
+            </div>
           </div>
-        </div>
-
-        <div className="admin-header-actions">
-          {unlockedPin && (
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => loadOverview(unlockedPin)}
-              disabled={loading}
-            >
-              <RefreshCw size={15} className={loading ? 'spin' : ''} />
-              <span>Actualizar</span>
-            </button>
-          )}
-          <a href="/" className="btn-secondary admin-back-link">
-            <ArrowLeft size={15} />
-            <span>Ir al mapa</span>
-          </a>
-        </div>
-      </header>
-
-      <main className="admin-page-main">
-        {!data ? (
+          <div className="admin-header-actions">
+            <a href="/" className="btn-secondary admin-back-link">
+              <ArrowLeft size={15} />
+              <span>Ir al mapa</span>
+            </a>
+          </div>
+        </header>
+        <main className="admin-page-main">
           <form onSubmit={handleLogin} className="admin-login-card">
             <div className="admin-login-title">
               <Lock size={20} />
@@ -248,7 +272,155 @@ export default function AdminPage() {
             </div>
             {error && <p className="error-text">{error}</p>}
           </form>
-        ) : (
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`admin-app-shell ${sidebarOpen ? 'sidebar-open' : ''}`}>
+      {/* Barra lateral izquierda fija a pantalla completa */}
+      <aside className="admin-full-sidebar" aria-label="Menú principal del panel administrativo">
+        <div className="admin-sidebar-brand">
+          <span className="admin-brand-badge">
+            <ShieldCheck size={18} />
+          </span>
+          <strong>Radar Perú</strong>
+        </div>
+
+        <nav className="admin-sidebar-nav">
+          <button
+            type="button"
+            className={`admin-nav-btn ${tab === 'devices' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('devices');
+              setSidebarOpen(false);
+            }}
+          >
+            <Smartphone size={16} />
+            <span>Dispositivos</span>
+            <em>{devices.length}</em>
+          </button>
+          <button
+            type="button"
+            className={`admin-nav-btn ${tab === 'users' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('users');
+              setSidebarOpen(false);
+            }}
+          >
+            <Mail size={16} />
+            <span>Gmail</span>
+            <em>{users.length}</em>
+          </button>
+          <button
+            type="button"
+            className={`admin-nav-btn ${tab === 'map' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('map');
+              setSidebarOpen(false);
+            }}
+          >
+            <MapIcon size={16} />
+            <span>Mapa</span>
+            <em>{summary.total_track_points ?? 0}</em>
+          </button>
+          <button
+            type="button"
+            className={`admin-nav-btn ${tab === 'voice' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('voice');
+              setSidebarOpen(false);
+            }}
+          >
+            <Mic size={16} />
+            <span>Audios</span>
+            <em>{voiceReports.length}</em>
+          </button>
+          <button
+            type="button"
+            className={`admin-nav-btn ${tab === 'ratings' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('ratings');
+              setSidebarOpen(false);
+            }}
+          >
+            <Star size={16} />
+            <span>{summary.avg_rating ? `${summary.avg_rating}★` : 'Estrellas'}</span>
+            <em>{summary.total_ratings ?? 0}</em>
+          </button>
+          <button
+            type="button"
+            className={`admin-nav-btn ${tab === 'collaborators' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('collaborators');
+              setSidebarOpen(false);
+            }}
+          >
+            <Award size={16} />
+            <span>Colaboradores</span>
+          </button>
+        </nav>
+
+        <div className="admin-sidebar-footer">
+          <button
+            type="button"
+            className="admin-logout-btn"
+            onClick={() => {
+              setData(null);
+              setUnlockedPin('');
+              setPin('');
+            }}
+          >
+            Cerrar sesión
+          </button>
+        </div>
+      </aside>
+
+      {sidebarOpen && (
+        <div
+          className="admin-sidebar-backdrop"
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Contenido derecho (Header + 4 KPIs + Sección activa) */}
+      <div className="admin-right-pane">
+        <header className="admin-page-header">
+          <div className="admin-page-brand">
+            <button
+              type="button"
+              className="btn-secondary admin-mobile-menu-btn"
+              onClick={() => setSidebarOpen((v) => !v)}
+              aria-label="Abrir menú"
+            >
+              ☰
+            </button>
+            <div>
+              <h1>Panel Admin — Radar Perú</h1>
+              <span>Dispositivos activos, cuentas Gmail y colaboradores</span>
+            </div>
+          </div>
+
+          <div className="admin-header-actions">
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => loadOverview(unlockedPin)}
+              disabled={loading}
+            >
+              <RefreshCw size={15} className={loading ? 'spin' : ''} />
+              <span>Actualizar</span>
+            </button>
+            <a href="/" className="btn-secondary admin-back-link">
+              <ArrowLeft size={15} />
+              <span>Ir al mapa</span>
+            </a>
+          </div>
+        </header>
+
+        <main className="admin-page-main">
           <div className="admin-page-content">
             <section className="admin-kpi-grid admin-kpi-grid-4">
               <div className="admin-kpi">
@@ -276,65 +448,7 @@ export default function AdminPage() {
               </div>
             </section>
 
-            <div className="admin-layout">
-              <aside className="admin-sidebar" aria-label="Submenú del panel administrativo">
-                <div className="admin-sidebar-title">Módulos</div>
-                <button
-                  type="button"
-                  className={`admin-nav-btn ${tab === 'devices' ? 'active' : ''}`}
-                  onClick={() => setTab('devices')}
-                >
-                  <Smartphone size={16} />
-                  <span>Dispositivos</span>
-                  <em>{devices.length}</em>
-                </button>
-                <button
-                  type="button"
-                  className={`admin-nav-btn ${tab === 'users' ? 'active' : ''}`}
-                  onClick={() => setTab('users')}
-                >
-                  <Mail size={16} />
-                  <span>Gmail</span>
-                  <em>{users.length}</em>
-                </button>
-                <button
-                  type="button"
-                  className={`admin-nav-btn ${tab === 'map' ? 'active' : ''}`}
-                  onClick={() => setTab('map')}
-                >
-                  <MapIcon size={16} />
-                  <span>Mapa</span>
-                  <em>{summary.total_track_points ?? 0}</em>
-                </button>
-                <button
-                  type="button"
-                  className={`admin-nav-btn ${tab === 'voice' ? 'active' : ''}`}
-                  onClick={() => setTab('voice')}
-                >
-                  <Mic size={16} />
-                  <span>Audios</span>
-                  <em>{voiceReports.length}</em>
-                </button>
-                <button
-                  type="button"
-                  className={`admin-nav-btn ${tab === 'ratings' ? 'active' : ''}`}
-                  onClick={() => setTab('ratings')}
-                >
-                  <Star size={16} />
-                  <span>{summary.avg_rating ? `${summary.avg_rating}★` : 'Estrellas'}</span>
-                  <em>{summary.total_ratings ?? 0}</em>
-                </button>
-                <button
-                  type="button"
-                  className={`admin-nav-btn ${tab === 'collaborators' ? 'active' : ''}`}
-                  onClick={() => setTab('collaborators')}
-                >
-                  <Award size={16} />
-                  <span>Colaboradores</span>
-                </button>
-              </aside>
-
-              <section className="admin-content">
+            <section className="admin-content">
 
             {tab === 'devices' && (
               <div className="admin-page-list">
@@ -436,18 +550,62 @@ export default function AdminPage() {
 
             {tab === 'map' && (
               <div className="admin-map-section">
+                <div className="admin-map-toolbar">
+                  <div className="admin-map-layer-switch" role="tablist" aria-label="Capa del mapa">
+                    <button
+                      type="button"
+                      className={mapLayer === 'both' ? 'active' : ''}
+                      onClick={() => setMapLayer('both')}
+                    >
+                      Ambas capas
+                    </button>
+                    <button
+                      type="button"
+                      className={mapLayer === 'tracks' ? 'active' : ''}
+                      onClick={() => setMapLayer('tracks')}
+                    >
+                      Tráfico GPS ({recentTracks.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={mapLayer === 'streets' ? 'active' : ''}
+                      onClick={() => setMapLayer('streets')}
+                    >
+                      Calles aprendidas ({summary.learned_streets_total ?? learnedStreets.length})
+                    </button>
+                  </div>
+                </div>
+
                 <div className="admin-track-summary">
-                  <span>
-                    Puntos capturados (24 h): <b>{summary.track_points_24h ?? 0}</b>
-                  </span>
-                  <span>
-                    Zonas de Lima mapeadas: <b>{summary.unique_zones ?? 0}</b>
-                  </span>
-                  <span className="admin-legend">
-                    <i style={{ background: '#22c55e' }} /> Fluido (≥30)
-                    <i style={{ background: '#f59e0b' }} /> Moderado (15–29)
-                    <i style={{ background: '#ef4444' }} /> Lento (&lt;15 km/h)
-                  </span>
+                  {(mapLayer === 'tracks' || mapLayer === 'both') && (
+                    <>
+                      <span>
+                        Puntos capturados (24 h): <b>{summary.track_points_24h ?? 0}</b>
+                      </span>
+                      <span>
+                        Zonas mapeadas: <b>{summary.unique_zones ?? 0}</b>
+                      </span>
+                      <span className="admin-legend">
+                        <i style={{ background: '#22c55e' }} /> Fluido (≥30)
+                        <i style={{ background: '#f59e0b' }} /> Moderado (15–29)
+                        <i style={{ background: '#ef4444' }} /> Lento (&lt;15 km/h)
+                      </span>
+                    </>
+                  )}
+                  {(mapLayer === 'streets' || mapLayer === 'both') && (
+                    <>
+                      <span>
+                        Calles en servidor: <b>{summary.learned_streets_total ?? 0}</b> (
+                        <b>{summary.learned_streets_verified ?? 0}</b> verificadas •{' '}
+                        <b>{summary.learned_streets_pending ?? 0}</b> pendientes)
+                      </span>
+                      <span className="admin-legend">
+                        <i style={{ background: '#38bdf8' }} /> Verificada
+                        <i style={{ background: '#a855f7' }} /> Pendiente
+                        <i style={{ background: '#eab308' }} /> Revalidar
+                      </span>
+                    </>
+                  )}
                 </div>
 
                 <div className="admin-map-box">
@@ -456,24 +614,90 @@ export default function AdminPage() {
                       attribution='&copy; OpenStreetMap'
                       url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                     />
-                    {recentTracks.map((pt, idx) => {
-                      const spd = Number(pt.speed_kmh ?? 0);
-                      const color = spd >= 30 ? '#22c55e' : spd >= 15 ? '#f59e0b' : '#ef4444';
-                      return (
-                        <CircleMarker
-                          key={`trk-${idx}`}
-                          center={[Number(pt.latitude), Number(pt.longitude)]}
-                          radius={5}
-                          pathOptions={{ color, fillColor: color, fillOpacity: 0.75, weight: 1 }}
-                        >
-                          <Popup>
-                            <strong>{spd} km/h</strong>
-                            <br />
-                            {pt.recorded_at}
-                          </Popup>
-                        </CircleMarker>
-                      );
-                    })}
+                    {(mapLayer === 'tracks' || mapLayer === 'both') &&
+                      recentTracks.map((pt, idx) => {
+                        const spd = Number(pt.speed_kmh ?? 0);
+                        const color = spd >= 30 ? '#22c55e' : spd >= 15 ? '#f59e0b' : '#ef4444';
+                        return (
+                          <CircleMarker
+                            key={`trk-${idx}`}
+                            center={[Number(pt.latitude), Number(pt.longitude)]}
+                            radius={5}
+                            pathOptions={{ color, fillColor: color, fillOpacity: 0.7, weight: 1 }}
+                          >
+                            <Popup>
+                              <strong>{spd} km/h</strong>
+                              <br />
+                              {pt.recorded_at}
+                            </Popup>
+                          </CircleMarker>
+                        );
+                      })}
+
+                    {(mapLayer === 'streets' || mapLayer === 'both') &&
+                      learnedStreets.map((st) => {
+                        const status = st.validation_status || 'pending';
+                        const fill =
+                          status === 'verified'
+                            ? '#38bdf8'
+                            : status === 'needs_recheck'
+                              ? '#eab308'
+                              : '#a855f7';
+                        const statusText =
+                          status === 'verified'
+                            ? '✅ Verificada'
+                            : status === 'needs_recheck'
+                              ? '🔄 Por revalidar'
+                              : '⏳ Pendiente';
+                        return (
+                          <CircleMarker
+                            key={`st-${st.id}`}
+                            center={[Number(st.latitude), Number(st.longitude)]}
+                            radius={status === 'verified' ? 7 : 6}
+                            pathOptions={{
+                              color: '#ffffff',
+                              fillColor: fill,
+                              fillOpacity: 0.92,
+                              weight: 2,
+                            }}
+                          >
+                            <Popup>
+                              <strong>{st.street_name || 'Vía sin nombre'}</strong>
+                              <br />
+                              {statusText}
+                              {st.direction_label ? ` • ${st.direction_label}` : ''}
+                              <br />
+                              Vel. prom.: <b>{Number(st.avg_speed_kmh ?? 0).toFixed(0)} km/h</b>
+                              {st.max_speed_kmh ? ` • Límite: ${st.max_speed_kmh} km/h` : ''}
+                              <br />
+                              Usuarios: <b>{st.unique_users_count ?? 1}</b> • Muestras:{' '}
+                              <b>{st.samples_count ?? 1}</b>
+                              <br />
+                              <small>{st.last_seen_at}</small>
+                              <div className="popup-actions" style={{ marginTop: 8 }}>
+                                {status !== 'verified' && (
+                                  <button
+                                    type="button"
+                                    className="btn-confirm-popup"
+                                    disabled={busyStreetId === st.id}
+                                    onClick={() => handleVerifyStreet(st)}
+                                  >
+                                    {busyStreetId === st.id ? 'Guardando...' : '✅ Verificar'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn-removed-popup"
+                                  disabled={busyStreetId === st.id}
+                                  onClick={() => handleDeleteStreet(st)}
+                                >
+                                  🗑️ Eliminar
+                                </button>
+                              </div>
+                            </Popup>
+                          </CircleMarker>
+                        );
+                      })}
                   </MapContainer>
                 </div>
               </div>
@@ -643,10 +867,9 @@ export default function AdminPage() {
               </div>
             )}
               </section>
-            </div>
           </div>
-        )}
-      </main>
+        </main>
+      </div>
     </div>
   );
 }

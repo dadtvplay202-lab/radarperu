@@ -17,11 +17,13 @@ require_once __DIR__ . '/../src/Controllers/SyncController.php';
 require_once __DIR__ . '/../src/Controllers/AdminController.php';
 require_once __DIR__ . '/../src/Controllers/RoadKnowledgeController.php';
 require_once __DIR__ . '/../src/Controllers/CollaboratorsController.php';
+require_once __DIR__ . '/../src/Controllers/PlacesController.php';
 
 use RadarPeru\Config\Database;
 use RadarPeru\Config\Env;
 use RadarPeru\Controllers\AdminController;
 use RadarPeru\Controllers\CollaboratorsController;
+use RadarPeru\Controllers\PlacesController;
 use RadarPeru\Controllers\RadarController;
 use RadarPeru\Controllers\RoadKnowledgeController;
 use RadarPeru\Controllers\RouteController;
@@ -71,6 +73,7 @@ $syncController = new SyncController($db);
 $adminController = new AdminController($db);
 $roadKnowledgeController = new RoadKnowledgeController($db);
 $collaboratorsController = new CollaboratorsController($db);
+$placesController = new PlacesController($db);
 
 // Enrutamiento REST
 if ($uriPath === '/api/radars' && $method === 'GET') {
@@ -139,6 +142,10 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $adminController->overview();
 } elseif ($uriPath === '/api/admin/users/radar-permission' && $method === 'POST') {
     $adminController->setUserRadarPermission();
+} elseif (preg_match('#^/api/admin/learned-streets/(\d+)/verify$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $adminController->verifyLearnedStreet((int) $matches[1]);
+} elseif (preg_match('#^/api/admin/learned-streets/(\d+)/delete$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $adminController->deleteLearnedStreet((int) $matches[1]);
 } elseif ($uriPath === '/api/admin/collaborators/overview' && $method === 'GET') {
     $collaboratorsController->overview();
 } elseif ($uriPath === '/api/admin/collaborators/profile' && $method === 'GET') {
@@ -172,6 +179,26 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $roadKnowledgeController->stats();
 } elseif ($uriPath === '/api/places/search' && $method === 'GET') {
     $trafficController->searchPlaces();
+} elseif ($uriPath === '/api/places/fuel' && $method === 'GET') {
+    $placesController->listFuel();
+} elseif ($uriPath === '/api/places/fuel' && $method === 'POST') {
+    $placesController->storeFuel();
+} elseif (preg_match('#^/api/places/fuel/(\d+)/price$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $placesController->updateFuelPrices((int) $matches[1]);
+} elseif (preg_match('#^/api/places/fuel/(\d+)/confirm$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $placesController->confirmFuel((int) $matches[1]);
+} elseif ($uriPath === '/api/places/parking' && $method === 'GET') {
+    $placesController->listParking();
+} elseif ($uriPath === '/api/places/parking' && $method === 'POST') {
+    $placesController->storeParking();
+} elseif (preg_match('#^/api/places/parking/(\d+)/availability$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $placesController->updateParkingAvailability((int) $matches[1]);
+} elseif ($uriPath === '/api/places/assistance' && $method === 'GET') {
+    $placesController->listAssistance();
+} elseif ($uriPath === '/api/places/assistance' && $method === 'POST') {
+    $placesController->storeAssistance();
+} elseif (preg_match('#^/api/places/assistance/(\d+)/confirm$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $placesController->confirmAssistance((int) $matches[1]);
 } else {
     Http::error('Ruta no encontrada.', 404, ['path' => $uriPath, 'method' => $method]);
 }

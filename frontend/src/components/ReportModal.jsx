@@ -16,7 +16,15 @@ const DEPARTMENTS = [
 ];
 
 export default function ReportModal({
-  coords, onClose, onSubmitRadar, onSubmitTraffic, speedCorrections, onSaveSpeedCorrection,
+  coords,
+  onClose,
+  onSubmitRadar,
+  onSubmitTraffic,
+  onSubmitFuel,
+  onSubmitParking,
+  onSubmitAssistance,
+  speedCorrections,
+  onSaveSpeedCorrection,
 }) {
   const [mode, setMode] = useState('traffic');
   const [selectedRoad, setSelectedRoad] = useState(null);
@@ -59,6 +67,30 @@ export default function ReportModal({
   const [category, setCategory] = useState('accident');
   const [severity, setSeverity] = useState('high');
 
+  // Campos de grifo y precios
+  const [fuelBrand, setFuelBrand] = useState('Primax');
+  const [priceRegular, setPriceRegular] = useState('');
+  const [pricePremium, setPricePremium] = useState('');
+  const [priceDiesel, setPriceDiesel] = useState('');
+  const [priceGlp, setPriceGlp] = useState('');
+  const [priceGnv, setPriceGnv] = useState('');
+  const [fuel24h, setFuel24h] = useState(true);
+
+  // Campos de estacionamiento
+  const [parkingOperator, setParkingOperator] = useState('');
+  const [hourlyRate, setHourlyRate] = useState('');
+  const [dailyRate, setDailyRate] = useState('');
+  const [parkingSchedule, setParkingSchedule] = useState('24 horas');
+  const [parkingAvail, setParkingAvail] = useState('available');
+  const [parkingCovered, setParkingCovered] = useState(true);
+
+  // Campos de asistencia vehicular
+  const [assistType, setAssistType] = useState('tow');
+  const [assistPhone, setAssistPhone] = useState('');
+  const [assistWhatsapp, setAssistWhatsapp] = useState('');
+  const [assistSchedule, setAssistSchedule] = useState('24 horas');
+  const [assist24h, setAssist24h] = useState(true);
+
   // Compartidos
   const [roadName, setRoadName] = useState('');
   const [description, setDescription] = useState('');
@@ -93,6 +125,52 @@ export default function ReportModal({
           },
           photoFile
         );
+      } else if (mode === 'fuel') {
+        if (!title.trim()) return;
+        await onSubmitFuel?.({
+          name: title.trim(),
+          brand: fuelBrand,
+          latitude: coords.lat,
+          longitude: coords.lng,
+          address: roadName.trim(),
+          department,
+          price_regular: priceRegular || null,
+          price_premium: pricePremium || null,
+          price_diesel: priceDiesel || null,
+          price_glp: priceGlp || null,
+          price_gnv: priceGnv || null,
+          is_24h: fuel24h,
+        });
+      } else if (mode === 'parking') {
+        if (!title.trim()) return;
+        await onSubmitParking?.({
+          name: title.trim(),
+          operator: parkingOperator.trim(),
+          latitude: coords.lat,
+          longitude: coords.lng,
+          address: roadName.trim(),
+          department,
+          hourly_rate: hourlyRate || null,
+          daily_rate: dailyRate || null,
+          schedule: parkingSchedule.trim() || '24 horas',
+          availability: parkingAvail,
+          is_covered: parkingCovered,
+        });
+      } else if (mode === 'assistance') {
+        if (!title.trim()) return;
+        await onSubmitAssistance?.({
+          name: title.trim(),
+          service_type: assistType,
+          phone: assistPhone.trim(),
+          whatsapp: assistWhatsapp.trim(),
+          latitude: coords.lat,
+          longitude: coords.lng,
+          address: roadName.trim(),
+          department,
+          schedule: assistSchedule.trim() || '24 horas',
+          is_24h: assist24h,
+          notes: description.trim(),
+        });
       } else {
         await onSubmitTraffic({
           category,
@@ -140,6 +218,15 @@ export default function ReportModal({
           <button type="button" className={mode === 'limit' ? 'active' : ''} onClick={() => setMode('limit')}>
             Corregir límite
           </button>
+          <button type="button" className={mode === 'fuel' ? 'active' : ''} onClick={() => setMode('fuel')}>
+            ⛽ Grifo
+          </button>
+          <button type="button" className={mode === 'parking' ? 'active' : ''} onClick={() => setMode('parking')}>
+            🅿️ Estacionamiento
+          </button>
+          <button type="button" className={mode === 'assistance' ? 'active' : ''} onClick={() => setMode('assistance')}>
+            🆘 Asistencia
+          </button>
         </div>
 
         <p className="modal-coords">
@@ -185,6 +272,280 @@ export default function ReportModal({
                   )}
                 </>
               )}
+            </>
+          ) : mode === 'fuel' ? (
+            <>
+              <div className="form-row">
+                <label>
+                  Nombre del grifo *
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ej. Primax Av. Angamos"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Marca
+                  <select value={fuelBrand} onChange={(e) => setFuelBrand(e.target.value)}>
+                    <option value="Primax">Primax</option>
+                    <option value="Repsol">Repsol</option>
+                    <option value="Petroperú">Petroperú</option>
+                    <option value="Pecsa">Pecsa</option>
+                    <option value="Terpel">Terpel</option>
+                    <option value="Otro">Otro</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="form-row">
+                <label>
+                  Regular (S/ gal)
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="15.50"
+                    value={priceRegular}
+                    onChange={(e) => setPriceRegular(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Premium (S/ gal)
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="17.20"
+                    value={pricePremium}
+                    onChange={(e) => setPricePremium(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="form-row">
+                <label>
+                  Diésel (S/ gal)
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="15.70"
+                    value={priceDiesel}
+                    onChange={(e) => setPriceDiesel(e.target.value)}
+                  />
+                </label>
+                <label>
+                  GLP (S/ gal)
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="7.10"
+                    value={priceGlp}
+                    onChange={(e) => setPriceGlp(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="form-row">
+                <label>
+                  GNV (S/ m³)
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="1.75"
+                    value={priceGnv}
+                    onChange={(e) => setPriceGnv(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Dirección / Avenida
+                  <input
+                    type="text"
+                    placeholder="Ej. Av. Brasil cdra. 9"
+                    value={roadName}
+                    onChange={(e) => setRoadName(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={fuel24h}
+                  onChange={(e) => setFuel24h(e.target.checked)}
+                />
+                <span>Atención 24 horas</span>
+              </label>
+            </>
+          ) : mode === 'parking' ? (
+            <>
+              <div className="form-row">
+                <label>
+                  Nombre del estacionamiento *
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ej. Playa Los Portales Centro"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Operador (opcional)
+                  <input
+                    type="text"
+                    placeholder="Los Portales, Aparca..."
+                    value={parkingOperator}
+                    onChange={(e) => setParkingOperator(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="form-row">
+                <label>
+                  Tarifa por hora (S/)
+                  <input
+                    type="number"
+                    step="0.50"
+                    placeholder="6.00"
+                    value={hourlyRate}
+                    onChange={(e) => setHourlyRate(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Tarifa día (S/ opc.)
+                  <input
+                    type="number"
+                    step="1"
+                    placeholder="30.00"
+                    value={dailyRate}
+                    onChange={(e) => setDailyRate(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="form-row">
+                <label>
+                  Horario
+                  <input
+                    type="text"
+                    placeholder="24 horas o 07:00 - 22:00"
+                    value={parkingSchedule}
+                    onChange={(e) => setParkingSchedule(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Disponibilidad actual
+                  <select value={parkingAvail} onChange={(e) => setParkingAvail(e.target.value)}>
+                    <option value="available">🟢 Disponible</option>
+                    <option value="limited">🟠 Pocos cupos</option>
+                    <option value="full">🔴 Lleno</option>
+                  </select>
+                </label>
+              </div>
+
+              <label>
+                Dirección / Referencia
+                <input
+                  type="text"
+                  placeholder="Ej. Av. Abancay cdra. 4"
+                  value={roadName}
+                  onChange={(e) => setRoadName(e.target.value)}
+                />
+              </label>
+
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={parkingCovered}
+                  onChange={(e) => setParkingCovered(e.target.checked)}
+                />
+                <span>Estacionamiento techado</span>
+              </label>
+            </>
+          ) : mode === 'assistance' ? (
+            <>
+              <div className="form-row">
+                <label>
+                  Nombre del servicio / taller *
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ej. Grúas Lima 24h / Vulcanizadora..."
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Tipo de asistencia
+                  <select value={assistType} onChange={(e) => setAssistType(e.target.value)}>
+                    <option value="tow">🚛 Grúa</option>
+                    <option value="mechanic">🔧 Mecánico</option>
+                    <option value="tire_shop">🛞 Vulcanizadora</option>
+                    <option value="roadside_aid">🚨 Auxilio en carretera</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="form-row">
+                <label>
+                  Teléfono
+                  <input
+                    type="tel"
+                    placeholder="Ej. 01-445-0000 o 999111222"
+                    value={assistPhone}
+                    onChange={(e) => setAssistPhone(e.target.value)}
+                  />
+                </label>
+                <label>
+                  WhatsApp (con 51)
+                  <input
+                    type="tel"
+                    placeholder="Ej. 51999111222"
+                    value={assistWhatsapp}
+                    onChange={(e) => setAssistWhatsapp(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="form-row">
+                <label>
+                  Horario
+                  <input
+                    type="text"
+                    placeholder="24 horas o 08:00 - 20:00"
+                    value={assistSchedule}
+                    onChange={(e) => setAssistSchedule(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Dirección / Carretera
+                  <input
+                    type="text"
+                    placeholder="Ej. Av. Angamos cdra. 18"
+                    value={roadName}
+                    onChange={(e) => setRoadName(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <label>
+                Servicios que ofrece (opcional)
+                <input
+                  type="text"
+                  placeholder="Ej. Plataforma, batería, parchado, escáner..."
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+              </label>
+
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={assist24h}
+                  onChange={(e) => setAssist24h(e.target.checked)}
+                />
+                <span>Atención 24 horas</span>
+              </label>
             </>
           ) : mode === 'traffic' ? (
             <>

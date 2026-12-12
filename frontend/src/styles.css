@@ -3093,3 +3093,434 @@ body,
     padding: 8px 10px;
   }
 }
+
+/* Sidebar lateral fija a pantalla completa en /admin (a la izquierda de todo) */
+.admin-app-shell {
+  display: flex;
+  min-height: 100vh;
+  width: 100%;
+  background: var(--bg-dark);
+  color: var(--text-main);
+  overflow-x: hidden;
+}
+
+.admin-full-sidebar {
+  width: 245px;
+  min-width: 245px;
+  background: #0d232d;
+  border-right: 1px solid rgba(148, 163, 184, 0.16);
+  display: flex;
+  flex-direction: column;
+  padding: 16px 12px;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  z-index: 50;
+}
+
+.admin-sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 18px;
+}
+
+.admin-brand-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: #a7f3d0;
+  color: #064e3b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.admin-sidebar-brand strong {
+  font-size: 1.08rem;
+  letter-spacing: 0.01em;
+}
+
+.admin-sidebar-nav {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+}
+
+.admin-full-sidebar .admin-nav-btn {
+  position: relative;
+  padding: 11px 12px;
+  border-radius: 10px;
+  color: #cbd5e1;
+}
+
+.admin-full-sidebar .admin-nav-btn.active {
+  background: rgba(167, 243, 208, 0.14);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.admin-full-sidebar .admin-nav-btn.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 4px;
+  border-radius: 0 4px 4px 0;
+  background: #6ee7b7;
+}
+
+.admin-sidebar-footer {
+  padding-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.admin-logout-btn {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #ffffff;
+  border-radius: 10px;
+  padding: 11px 14px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.admin-logout-btn:hover {
+  background: rgba(239, 68, 68, 0.25);
+  border-color: rgba(248, 113, 113, 0.5);
+}
+
+.admin-right-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow-y: auto;
+}
+
+.admin-mobile-menu-btn {
+  display: none;
+  padding: 6px 10px;
+  font-size: 1rem;
+}
+
+.admin-sidebar-backdrop {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .admin-mobile-menu-btn {
+    display: inline-flex;
+  }
+
+  .admin-full-sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    transform: translateX(-100%);
+    transition: transform 0.22s ease;
+    z-index: 1000;
+  }
+
+  .admin-app-shell.sidebar-open .admin-full-sidebar {
+    transform: translateX(0);
+  }
+
+  .admin-sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    z-index: 950;
+  }
+}
+
+/* Interruptor de capas en /admin -> Mapa */
+.admin-map-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.admin-map-layer-switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 11px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+}
+
+.admin-map-layer-switch button {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.admin-map-layer-switch button:hover {
+  color: var(--text-main);
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.admin-map-layer-switch button.active {
+  background: rgba(56, 189, 248, 0.16);
+  color: #e0f2fe;
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+/* Grifos y Estacionamientos (pines, popups y lista cercana) */
+.place-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 2px solid #ffffff;
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+  white-space: nowrap;
+}
+
+.place-pin-fuel {
+  background: #059669;
+}
+
+.place-pin-price {
+  font-size: 0.68rem;
+  letter-spacing: -0.01em;
+}
+
+.place-prices-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.place-price-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.8rem;
+  color: #334155;
+}
+
+.place-price-row strong {
+  color: #0f172a;
+}
+
+.place-price-row small {
+  font-weight: 400;
+  color: #64748b;
+}
+
+.place-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.place-inline-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.place-inline-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.72rem;
+  color: #334155;
+  font-weight: 600;
+}
+
+.place-inline-grid input {
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  font-size: 0.78rem;
+}
+
+.nearby-services-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nearby-services-card > strong {
+  font-size: 0.84rem;
+  color: var(--text-main);
+}
+
+.nearby-services-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.nearby-service-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.nearby-service-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nearby-service-row b {
+  font-size: 0.8rem;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nearby-service-row small {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.btn-nearby-go {
+  flex-shrink: 0;
+  border: none;
+  border-radius: 8px;
+  padding: 5px 10px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-nearby-go:hover {
+  background: #1d4ed8;
+}
+
+.checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+
+/* Asistencia vehicular rápida */
+.assistance-card {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.emergency-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.emergency-pills a {
+  flex: 1 1 auto;
+  text-align: center;
+  text-decoration: none;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fecaca;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.emergency-pills a:hover {
+  background: rgba(239, 68, 68, 0.28);
+}
+
+.assistance-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.assistance-filter-row button {
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.5);
+  color: var(--text-muted);
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.assistance-filter-row button.active {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fee2e2;
+}
+
+.nearby-service-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.btn-nearby-call,
+.btn-nearby-wa {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  border-radius: 7px;
+  text-decoration: none;
+  font-size: 0.8rem;
+}
+
+.btn-nearby-call {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.btn-nearby-wa {
+  background: #16a34a;
+  color: #ffffff;
+}

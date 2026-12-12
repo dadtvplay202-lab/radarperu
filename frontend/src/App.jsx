@@ -35,13 +35,21 @@ import UserMenuDropdown from './components/UserMenuDropdown';
 import PermissionsModal from './components/PermissionsModal';
 import {
   clearTrafficIncident,
+  confirmFuelStation,
   confirmRadar,
+  confirmRoadsideService,
   confirmTrafficIncident,
+  createFuelStation,
+  createParkingLot,
   createRadar,
+  createRoadsideService,
   createTrafficIncident,
+  fetchFuelStations,
   fetchLearnedRoads,
+  fetchParkingLots,
   fetchPublishedSpeedLimit,
   fetchRadars,
+  fetchRoadsideServices,
   fetchSyncProfile,
   fetchTrafficIncidents,
   fetchTrafficStatus,
@@ -52,6 +60,8 @@ import {
   sendDeviceTelemetry,
   submitTripRating,
   submitVoiceReport,
+  updateFuelPrices,
+  updateParkingAvailability,
   updateRadarLocation,
   updateTrafficIncidentLocation,
   uploadRadarPhoto,
@@ -254,6 +264,13 @@ export default function App() {
   const [drivingMode, setDrivingMode] = useState(false);
   const drivingDismissedRef = useRef(false);
   const [reportCoords, setReportCoords] = useState(null);
+  const [fuelStations, setFuelStations] = useState([]);
+  const [parkingLots, setParkingLots] = useState([]);
+  const [roadsideServices, setRoadsideServices] = useState([]);
+  const [showFuelLayer, setShowFuelLayer] = useState(false);
+  const [showParkingLayer, setShowParkingLayer] = useState(false);
+  const [showAssistanceLayer, setShowAssistanceLayer] = useState(false);
+  const [assistanceFilter, setAssistanceFilter] = useState('all');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [savedPlaces, setSavedPlaces] = useState(() => loadSavedPlaces());
@@ -2155,6 +2172,112 @@ export default function App() {
     setMenuOpen(false);
   };
 
+  // Cargar grifos, estacionamientos y asistencia vehicular
+  const loadFuelAndParking = useCallback(async () => {
+    try {
+      const [fuelRes, parkRes, aidRes] = await Promise.all([
+        fetchFuelStations(),
+        fetchParkingLots(),
+        fetchRoadsideServices(),
+      ]);
+      setFuelStations(fuelRes?.data || []);
+      setParkingLots(parkRes?.data || []);
+      setRoadsideServices(aidRes?.data || []);
+    } catch {
+      // Silencioso en modo offline
+    }
+  }, []);
+
+  useEffect(() => {
+    loadFuelAndParking();
+  }, [loadFuelAndParking]);
+
+  const handleCreateFuel = async (payload) => {
+    await createFuelStation({ ...payload, email: gmailAccount?.email || null });
+    await loadFuelAndParking();
+    setShowFuelLayer(true);
+    showToast('⛽ Grifo registrado en Radar Perú');
+  };
+
+  const handleConfirmFuel = async (id) => {
+    await confirmFuelStation(id);
+    await loadFuelAndParking();
+    showToast('Precios del grifo confirmados');
+  };
+
+  const handleUpdateFuelPrices = async (id, prices) => {
+    await updateFuelPrices(id, { ...prices, email: gmailAccount?.email || null });
+    await loadFuelAndParking();
+    showToast('💲 Precios actualizados');
+  };
+
+  const handleCreateParking = async (payload) => {
+    await createParkingLot({ ...payload, email: gmailAccount?.email || null });
+    await loadFuelAndParking();
+    setShowParkingLayer(true);
+    showToast('🅿️ Estacionamiento registrado en Radar Perú');
+  };
+
+  const handleUpdateParkingAvailability = async (id, payload) => {
+    await updateParkingAvailability(id, payload);
+    await loadFuelAndParking();
+    showToast('🅿️ Disponibilidad actualizada');
+  };
+
+  const handleCreateAssistance = async (payload) => {
+    await createRoadsideService({ ...payload, email: gmailAccount?.email || null });
+    await loadFuelAndParking();
+    setShowAssistanceLayer(true);
+    showToast('🆘 Servicio de asistencia registrado');
+  };
+
+  const handleConfirmAssistance = async (id) => {
+    await confirmRoadsideService(id);
+    await loadFuelAndParking();
+    showToast('Servicio de asistencia confirmado');
+  };
+
+  const filteredRoadsideServices = useMemo(
+    () =>
+      assistanceFilter === 'all'
+        ? roadsideServices
+        : roadsideServices.filter((s) => s.service_type === assistanceFilter),
+    [roadsideServices, assistanceFilter]
+  );
+
+  const nearbyAssistanceList = useMemo(() => {
+    const ref = userPosition || origin || LIMA_CENTER;
+    return [...filteredRoadsideServices]
+      .map((svc) => ({
+        ...svc,
+        distM: haversineMeters(ref.lat, ref.lng, Number(svc.latitude), Number(svc.longitude)),
+      }))
+      .sort((a, b) => a.distM - b.distM)
+      .slice(0, 6);
+  }, [filteredRoadsideServices, userPosition, origin]);
+
+  const nearbyFuelList = useMemo(() => {
+    const ref = userPosition || origin || LIMA_CENTER;
+    return [...fuelStations]
+      .map((st) => ({
+        ...st,
+        distM: haversineMeters(ref.lat, ref.lng, Number(st.latitude), Number(st.longitude)),
+      }))
+      .sort((a, b) => a.distM - b.distM)
+      .slice(0, 6);
+  }, [fuelStations, userPosition, origin]);
+
+  const nearbyParkingList = useMemo(() => {
+    const ref = userPosition || origin || LIMA_CENTER;
+    return [...parkingLots]
+      .map((lot) => ({
+        ...lot,
+        distM: haversineMeters(ref.lat, ref.lng, Number(lot.latitude), Number(lot.longitude)),
+      }))
+      .sort((a, b) => a.distM - b.distM)
+      .slice(0, 6);
+  }, [parkingLots, userPosition, origin]);
+
   const handleSavePlaceHere = async (placeId) => {
     const coords = userPosition || (originQuery.trim() && origin ? origin : await resolveCurrentOrigin());
     const updated = savedPlaces.map((p) =>
@@ -2861,6 +2984,59 @@ export default function App() {
 
             <button
               type="button"
+              className={`action-btn ${showFuelLayer ? 'active' : ''}`}
+              onClick={() => {
+                setShowFuelLayer((v) => {
+                  const next = !v;
+                  showToast(next ? '⛽ Grifos y precios activados en el mapa' : 'Grifos ocultos');
+                  return next;
+                });
+              }}
+            >
+              <span aria-hidden="true">⛽</span>
+              <span>Grifos ({fuelStations.length})</span>
+            </button>
+
+            <button
+              type="button"
+              className={`action-btn ${showParkingLayer ? 'active' : ''}`}
+              onClick={() => {
+                setShowParkingLayer((v) => {
+                  const next = !v;
+                  showToast(
+                    next
+                      ? '🅿️ Estacionamientos cercanos activados en el mapa'
+                      : 'Estacionamientos ocultos'
+                  );
+                  return next;
+                });
+              }}
+            >
+              <span aria-hidden="true">🅿️</span>
+              <span>Parqueos ({parkingLots.length})</span>
+            </button>
+
+            <button
+              type="button"
+              className={`action-btn ${showAssistanceLayer ? 'active' : ''}`}
+              onClick={() => {
+                setShowAssistanceLayer((v) => {
+                  const next = !v;
+                  showToast(
+                    next
+                      ? '🆘 Asistencia vehicular activada (grúas, mecánicos, vulcanizadoras)'
+                      : 'Asistencia vehicular oculta'
+                  );
+                  return next;
+                });
+              }}
+            >
+              <span aria-hidden="true">🆘</span>
+              <span>Auxilio ({roadsideServices.length})</span>
+            </button>
+
+            <button
+              type="button"
               className={`action-btn ${voiceAlerts ? 'active' : ''}`}
               onClick={() => setVoiceAlerts((v) => !v)}
             >
@@ -2907,6 +3083,182 @@ export default function App() {
               <span>Modo conducir</span>
             </button>
           </div>
+
+          {/* Listas rápidas de Grifos y Estacionamientos cercanos */}
+          {showFuelLayer && nearbyFuelList.length > 0 && (
+            <div className="nearby-services-card">
+              <strong>⛽ Grifos cercanos y precios</strong>
+              <div className="nearby-services-list">
+                {nearbyFuelList.map((st) => (
+                  <div key={`nf-${st.id}`} className="nearby-service-row">
+                    <div>
+                      <b>{st.name}</b>
+                      <small>
+                        {formatDistance(st.distM)}
+                        {st.price_regular ? ` • Reg. S/${Number(st.price_regular).toFixed(2)}` : ''}
+                        {st.price_glp ? ` • GLP S/${Number(st.price_glp).toFixed(2)}` : ''}
+                        {st.price_gnv ? ` • GNV S/${Number(st.price_gnv).toFixed(2)}` : ''}
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-nearby-go"
+                      onClick={() =>
+                        handleSelectDestination({
+                          lat: Number(st.latitude),
+                          lng: Number(st.longitude),
+                          label: st.name,
+                        })
+                      }
+                    >
+                      Ir
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {showParkingLayer && nearbyParkingList.length > 0 && (
+            <div className="nearby-services-card">
+              <strong>🅿️ Estacionamientos cercanos</strong>
+              <div className="nearby-services-list">
+                {nearbyParkingList.map((lot) => {
+                  const dot =
+                    lot.availability === 'full'
+                      ? '🔴'
+                      : lot.availability === 'limited'
+                        ? '🟠'
+                        : '🟢';
+                  return (
+                    <div key={`np-${lot.id}`} className="nearby-service-row">
+                      <div>
+                        <b>
+                          {dot} {lot.name}
+                        </b>
+                        <small>
+                          {formatDistance(lot.distM)}
+                          {lot.hourly_rate ? ` • S/${Number(lot.hourly_rate).toFixed(2)}/h` : ''}
+                          {lot.schedule ? ` • ${lot.schedule}` : ''}
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-nearby-go"
+                        onClick={() =>
+                          handleSelectDestination({
+                            lat: Number(lot.latitude),
+                            lng: Number(lot.longitude),
+                            label: lot.name,
+                          })
+                        }
+                      >
+                        Ir
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {showAssistanceLayer && (
+            <div className="nearby-services-card assistance-card">
+              <strong>🆘 Asistencia vehicular rápida</strong>
+              <div className="emergency-pills">
+                <a href="tel:105">🚓 105 Policía</a>
+                <a href="tel:116">🚒 116 Bomberos</a>
+                <a href="tel:106">🚑 106 SAMU</a>
+              </div>
+              <div className="assistance-filter-row">
+                {[
+                  { id: 'all', label: 'Todos' },
+                  { id: 'tow', label: '🚛 Grúas' },
+                  { id: 'mechanic', label: '🔧 Mecánicos' },
+                  { id: 'tire_shop', label: '🛞 Llantas' },
+                  { id: 'roadside_aid', label: '🚨 Vial' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={assistanceFilter === f.id ? 'active' : ''}
+                    onClick={() => setAssistanceFilter(f.id)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+              <div className="nearby-services-list">
+                {nearbyAssistanceList.map((svc) => {
+                  const badge =
+                    svc.service_type === 'tow'
+                      ? '🚛'
+                      : svc.service_type === 'mechanic'
+                        ? '🔧'
+                        : svc.service_type === 'tire_shop'
+                          ? '🛞'
+                          : '🚨';
+                  const telHref = svc.phone
+                    ? `tel:${String(svc.phone).replace(/[^+\d]/g, '')}`
+                    : null;
+                  const waDigits = String(svc.whatsapp || '').replace(/\D+/g, '');
+                  const locText = userPosition
+                    ? ` Mi GPS: https://www.google.com/maps?q=${userPosition.lat.toFixed(6)},${userPosition.lng.toFixed(6)}`
+                    : '';
+                  const waHref = waDigits
+                    ? `https://wa.me/${waDigits}?text=${encodeURIComponent(
+                        `Hola ${svc.name}, necesito asistencia vehicular desde Radar Perú.${locText}`
+                      )}`
+                    : null;
+                  return (
+                    <div key={`na-${svc.id}`} className="nearby-service-row">
+                      <div>
+                        <b>
+                          {badge} {svc.name}
+                        </b>
+                        <small>
+                          {formatDistance(svc.distM)}
+                          {svc.schedule ? ` • ${svc.schedule}` : ''}
+                          {svc.phone ? ` • ${svc.phone}` : ''}
+                        </small>
+                      </div>
+                      <div className="nearby-service-btns">
+                        {telHref && (
+                          <a href={telHref} className="btn-nearby-call" title="Llamar">
+                            📞
+                          </a>
+                        )}
+                        {waHref && (
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn-nearby-wa"
+                            title="WhatsApp con mi ubicación GPS"
+                          >
+                            💬
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          className="btn-nearby-go"
+                          onClick={() =>
+                            handleSelectDestination({
+                              lat: Number(svc.latitude),
+                              lng: Number(svc.longitude),
+                              label: svc.name,
+                            })
+                          }
+                        >
+                          Ir
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Estado de integración TomTom */}
           <div className="tomtom-card">
@@ -2957,6 +3309,17 @@ export default function App() {
           onZoomChange={setMapZoom}
           onMapClick={handleMapClick}
           showTrafficLayer={showTrafficLayer}
+          showFuelLayer={showFuelLayer}
+          showParkingLayer={showParkingLayer}
+          showAssistanceLayer={showAssistanceLayer}
+          fuelStations={fuelStations}
+          parkingLots={parkingLots}
+          roadsideServices={filteredRoadsideServices}
+          onConfirmFuel={handleConfirmFuel}
+          onUpdateFuelPrices={handleUpdateFuelPrices}
+          onUpdateParkingAvailability={handleUpdateParkingAvailability}
+          onConfirmAssistance={handleConfirmAssistance}
+          onNavigateToPlace={handleSelectDestination}
         />
 
         <NavigationHud
@@ -3224,6 +3587,9 @@ export default function App() {
           onClose={() => setReportCoords(null)}
           onSubmitRadar={handleCreateRadar}
           onSubmitTraffic={handleCreateTraffic}
+          onSubmitFuel={handleCreateFuel}
+          onSubmitParking={handleCreateParking}
+          onSubmitAssistance={handleCreateAssistance}
           speedCorrections={speedCorrections}
           onSaveSpeedCorrection={saveSpeedCorrection}
         />

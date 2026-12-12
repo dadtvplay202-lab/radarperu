@@ -371,3 +371,88 @@ export async function rejectContribution(id, adminPin) {
     headers: { 'X-Admin-Pin': String(adminPin || '').trim() },
   });
 }
+
+export async function verifyLearnedStreet(id, adminPin) {
+  return request(`/admin/learned-streets/${id}/verify`, {
+    method: 'POST',
+    headers: { 'X-Admin-Pin': String(adminPin || '').trim() },
+  });
+}
+
+export async function deleteLearnedStreet(id, adminPin) {
+  return request(`/admin/learned-streets/${id}/delete`, {
+    method: 'POST',
+    headers: { 'X-Admin-Pin': String(adminPin || '').trim() },
+  });
+}
+
+export async function fetchFuelStations() {
+  try {
+    return await request('/places/fuel');
+  } catch {
+    return { ok: true, count: 0, data: [] };
+  }
+}
+
+export async function createFuelStation(payload) {
+  return request('/places/fuel', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateFuelPrices(id, payload) {
+  return request(`/places/fuel/${id}/price`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function confirmFuelStation(id) {
+  return request(`/places/fuel/${id}/confirm`, {
+    method: 'POST',
+  });
+}
+
+export async function fetchParkingLots() {
+  try {
+    return await request('/places/parking');
+  } catch {
+    return { ok: true, count: 0, data: [] };
+  }
+}
+
+export async function createParkingLot(payload) {
+  return request('/places/parking', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateParkingAvailability(id, payload) {
+  return request(`/places/parking/${id}/availability`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchRoadsideServices() {
+  try {
+    return await request('/places/assistance');
+  } catch {
+    return { ok: true, count: 0, data: [] };
+  }
+}
+
+export async function createRoadsideService(payload) {
+  return request('/places/assistance', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function confirmRoadsideService(id) {
+  return request(`/places/assistance/${id}/confirm`, {
+    method: 'POST',
+  });
+}

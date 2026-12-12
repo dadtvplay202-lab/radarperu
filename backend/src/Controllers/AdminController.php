@@ -414,6 +414,37 @@ final class AdminController
             // Ignorar si aún no existe trip_ratings
         }
 
+        // Calles aprendidas del mapa vial propio (learned_streets)
+        $learnedStats = ['total' => 0, 'verified' => 0, 'pending' => 0, 'recheck' => 0];
+        $learnedStreets = [];
+        try {
+            $lsRow = $this->db->query(
+                'SELECT COUNT(*) AS total,
+                        SUM(CASE WHEN validation_status = "verified" THEN 1 ELSE 0 END) AS verified,
+                        SUM(CASE WHEN validation_status = "pending" THEN 1 ELSE 0 END) AS pending,
+                        SUM(CASE WHEN validation_status = "needs_recheck" THEN 1 ELSE 0 END) AS recheck
+                 FROM learned_streets'
+            )->fetch();
+            if ($lsRow) {
+                $learnedStats = [
+                    'total' => (int) ($lsRow['total'] ?? 0),
+                    'verified' => (int) ($lsRow['verified'] ?? 0),
+                    'pending' => (int) ($lsRow['pending'] ?? 0),
+                    'recheck' => (int) ($lsRow['recheck'] ?? 0),
+                ];
+            }
+            $learnedStreets = $this->db->query(
+                'SELECT id, latitude, longitude, street_name, direction_label,
+                        avg_speed_kmh, max_speed_kmh, validation_status,
+                        unique_users_count, samples_count, last_seen_at
+                 FROM learned_streets
+                 ORDER BY last_seen_at DESC
+                 LIMIT 600'
+            )->fetchAll();
+        } catch (\Throwable $e) {
+            // Ignorar si aún no existe learned_streets
+        }
+
         Http::json([
             'ok' => true,
             'summary' => [
@@ -430,10 +461,15 @@ final class AdminController
                 'pending_voice_reports' => $pendingVoiceCount,
                 'avg_rating' => $avgRating,
                 'total_ratings' => $totalRatings,
+                'learned_streets_total' => $learnedStats['total'],
+                'learned_streets_verified' => $learnedStats['verified'],
+                'learned_streets_pending' => $learnedStats['pending'],
+                'learned_streets_recheck' => $learnedStats['recheck'],
             ],
             'devices' => $devices,
             'users' => $users,
             'recent_tracks' => $recentTracks,
+            'learned_streets' => $learnedStreets,
             'voice_reports' => $voiceReports,
             'trip_ratings' => $tripRatings,
         ]);
@@ -839,5 +875,38 @@ final class AdminController
             'id' => (int) $this->db->lastInsertId(),
             'message' => '¡Gracias por calificar Radar Perú!',
         ], 201);
+    }
+
+    public function verifyLearnedStreet(int $id): void
+    {
+        $this->assertAdminPin();
+        $stmt = $this->db->prepare(
+            'UPDATE learned_streets
+             SET validation_status = "verified",
+                 source = "radar_peru",
+                 updated_at = NOW()
+             WHERE id = :id'
+        );
+        $stmt->execute([':id' => $id]);
+        if ($stmt->rowCount() === 0) {
+            // Confirmar si ya existía con el mismo estado
+            $check = $this->db->prepare('SELECT id FROM learned_streets WHERE id = :id LIMIT 1');
+            $check->execute([':id' => $id]);
+            if (!$check->fetch()) {
+                Http::error('Calle aprendida no encontrada.', 404);
+            }
+        }
+        Http::json(['ok' => true, 'id' => $id, 'validation_status' => 'verified']);
+    }
+
+    public function deleteLearnedStreet(int $id): void
+    {
+        $this->assertAdminPin();
+        $stmt = $this->db->prepare('DELETE FROM learned_streets WHERE id = :id');
+        $stmt->execute([':id' => $id]);
+        if ($stmt->rowCount() === 0) {
+            Http::error('Calle aprendida no encontrada.', 404);
+        }
+        Http::json(['ok' => true, 'id' => $id, 'deleted' => true]);
     }
 }
