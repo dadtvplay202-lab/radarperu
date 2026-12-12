@@ -294,3 +294,33 @@ export async function submitTripRating(payload) {
     body: JSON.stringify(payload),
   });
 }
+
+export async function lookupLearnedRoad(lat, lng, signal) {
+  try {
+    const params = new URLSearchParams({
+      lat: String(lat),
+      lng: String(lng),
+    });
+    const response = await fetch(`${API_BASE}/roads/lookup?${params.toString()}`, {
+      signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data?.ok && data?.hit ? data.road : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function ingestLearnedRoad(payload) {
+  try {
+    await fetch(`${API_BASE}/roads/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // Silencioso en modo offline
+  }
+}

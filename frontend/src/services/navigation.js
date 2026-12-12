@@ -1,3 +1,5 @@
+import { ingestLearnedRoad, lookupLearnedRoad } from './api';
+
 /**
  * Servicios de geocodificación (Nominatim OSM), enrutamiento (OSRM) y cálculo GPS.
  */
@@ -964,10 +966,51 @@ export function inferSpeedLimitFromRoad({ roadName, highway, maxspeed } = {}) {
 }
 
 /**
- * Consulta Overpass (OpenStreetMap) para obtener el límite de velocidad real
- * de la vía más relevante alrededor de las coordenadas actuales.
+ * Consulta con prioridad:
+ *  1. Buscar primero en la base propia de Radar Perú (/api/roads/lookup).
+ *  2. Si la encuentra y no requiere revalidación, usar sus datos y enriquecer velocidad/sentido.
+ *  3. Si no la encuentra, consultar OpenStreetMap (Overpass / Nominatim, manteniendo atribución).
+ *  4. Guardar la vía descubierta en Radar Perú (/api/roads/ingest) para validación progresiva.
  */
-export async function fetchRoadSpeedLimit(lat, lng, signal) {
+export async function fetchRoadSpeedLimit(lat, lng, signal, telemetryCtx = null) {
+  // Prioridad 1 y 2: consultar primero la base propia de Radar Perú
+  const localRoad = await lookupLearnedRoad(lat, lng, signal);
+  if (signal?.aborted) return null;
+
+  if (localRoad && localRoad.validation_status !== 'needs_recheck' && localRoad.street_name) {
+    // Enriquecer velocidad promedio, sentido y usuarios únicos en segundo plano
+    if (telemetryCtx && (telemetryCtx.accuracy == null || telemetryCtx.accuracy <= 35)) {
+      ingestLearnedRoad({
+        latitude: lat,
+        longitude: lng,
+        street_name: localRoad.street_name,
+        highway_type: localRoad.highway_type,
+        max_speed_kmh: localRoad.max_speed_kmh,
+        speed_kmh: telemetryCtx.speedKmh,
+        heading: telemetryCtx.heading,
+        accuracy: telemetryCtx.accuracy,
+        device_id: telemetryCtx.deviceId,
+        source: 'radar_peru',
+      });
+    }
+
+    return {
+      speedLimit:
+        localRoad.max_speed_kmh ||
+        inferSpeedLimitFromRoad({
+          roadName: localRoad.street_name,
+          highway: localRoad.highway_type,
+        }),
+      roadName: localRoad.street_name,
+      directionLabel: localRoad.direction_label,
+      avgSpeedKmh: localRoad.avg_speed_kmh,
+      uniqueUsersCount: localRoad.unique_users_count,
+      validationStatus: localRoad.validation_status,
+      source: 'radar_peru',
+    };
+  }
+
+  // Prioridad 3: consultar OpenStreetMap si Radar Perú aún no tiene el tramo
   const query = `[out:json][timeout:6];way(around:45,${lat},${lng})["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$"];out geom;`;
   const url = `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`;
 
@@ -985,13 +1028,32 @@ export async function fetchRoadSpeedLimit(lat, lng, signal) {
       if (ways[0]?.distance <= 45) {
         const { tags: best, id, geometry } = ways[0];
         const maxspeed = parseMaxspeedTag(best.maxspeed);
+        const roadName = best.name || best.ref || '';
+        const speedLimit = inferSpeedLimitFromRoad({
+          roadName,
+          highway: best.highway,
+          maxspeed: best.maxspeed,
+        });
+
+        // Prioridad 4: guardar la vía nueva en Radar Perú para futuros conductores
+        if (roadName) {
+          ingestLearnedRoad({
+            latitude: lat,
+            longitude: lng,
+            street_name: roadName,
+            highway_type: best.highway,
+            max_speed_kmh: speedLimit,
+            speed_kmh: telemetryCtx?.speedKmh,
+            heading: telemetryCtx?.heading,
+            accuracy: telemetryCtx?.accuracy,
+            device_id: telemetryCtx?.deviceId,
+            source: 'osm',
+          });
+        }
+
         return {
-          speedLimit: inferSpeedLimitFromRoad({
-            roadName: best.name || best.ref,
-            highway: best.highway,
-            maxspeed: best.maxspeed,
-          }),
-          roadName: best.name || best.ref || '',
+          speedLimit,
+          roadName,
           source: maxspeed ? 'osm_maxspeed' : 'osm_highway',
           wayId: id,
           geometry,
@@ -1015,8 +1077,21 @@ export async function fetchRoadSpeedLimit(lat, lng, signal) {
   const roadName = revData?.address?.road || revData?.name || '';
   if (!roadName) return null;
 
+  const inferredLimit = inferSpeedLimitFromRoad({ roadName });
+  ingestLearnedRoad({
+    latitude: lat,
+    longitude: lng,
+    street_name: roadName,
+    max_speed_kmh: inferredLimit,
+    speed_kmh: telemetryCtx?.speedKmh,
+    heading: telemetryCtx?.heading,
+    accuracy: telemetryCtx?.accuracy,
+    device_id: telemetryCtx?.deviceId,
+    source: 'osm',
+  });
+
   return {
-    speedLimit: inferSpeedLimitFromRoad({ roadName }),
+    speedLimit: inferredLimit,
     roadName,
     source: 'nominatim_road',
   };

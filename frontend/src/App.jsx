@@ -920,7 +920,12 @@ export default function App() {
     const controller = new AbortController();
     roadLookupControllerRef.current = controller;
 
-    fetchRoadSpeedLimit(targetPos.lat, targetPos.lng, controller.signal)
+    fetchRoadSpeedLimit(targetPos.lat, targetPos.lng, controller.signal, {
+      deviceId: deviceIdRef.current,
+      speedKmh: targetPos.speedKmh,
+      heading: targetPos.heading,
+      accuracy: targetPos.accuracy,
+    })
       .then((info) => {
         if (!controller.signal.aborted) {
           setRoadSpeedInfo(info ? { ...info, lookupPosition: targetPos } : null);

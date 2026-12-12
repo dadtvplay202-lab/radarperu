@@ -15,11 +15,13 @@ require_once __DIR__ . '/../src/Controllers/TrafficController.php';
 require_once __DIR__ . '/../src/Controllers/RouteController.php';
 require_once __DIR__ . '/../src/Controllers/SyncController.php';
 require_once __DIR__ . '/../src/Controllers/AdminController.php';
+require_once __DIR__ . '/../src/Controllers/RoadKnowledgeController.php';
 
 use RadarPeru\Config\Database;
 use RadarPeru\Config\Env;
 use RadarPeru\Controllers\AdminController;
 use RadarPeru\Controllers\RadarController;
+use RadarPeru\Controllers\RoadKnowledgeController;
 use RadarPeru\Controllers\RouteController;
 use RadarPeru\Controllers\SyncController;
 use RadarPeru\Controllers\TrafficController;
@@ -65,6 +67,7 @@ $trafficController = new TrafficController($db, TrafficServiceFactory::create($d
 $routeController = new RouteController($db);
 $syncController = new SyncController($db);
 $adminController = new AdminController($db);
+$roadKnowledgeController = new RoadKnowledgeController($db);
 
 // Enrutamiento REST
 if ($uriPath === '/api/radars' && $method === 'GET') {
@@ -148,6 +151,12 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $adminController->submitTripRating();
 } elseif ($uriPath === '/api/tracks/learned' && $method === 'GET') {
     $adminController->learnedRoads();
+} elseif ($uriPath === '/api/roads/lookup' && $method === 'GET') {
+    $roadKnowledgeController->lookup();
+} elseif ($uriPath === '/api/roads/ingest' && $method === 'POST') {
+    $roadKnowledgeController->ingest();
+} elseif ($uriPath === '/api/roads/stats' && $method === 'GET') {
+    $roadKnowledgeController->stats();
 } elseif ($uriPath === '/api/places/search' && $method === 'GET') {
     $trafficController->searchPlaces();
 } else {
