@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  Award,
   Check,
   Laptop,
   Lock,
@@ -23,6 +24,7 @@ import {
   rejectVoiceReport,
   setUserRadarPermission,
 } from '../services/api';
+import CollaboratorsAdminSection from './CollaboratorsAdminSection';
 
 const PERM_LABEL = {
   granted: 'Sí',
@@ -310,6 +312,13 @@ export default function AdminPage() {
               >
                 <Star size={14} /> {summary.avg_rating ? `${summary.avg_rating}★` : 'Estrellas'} ({summary.total_ratings ?? 0})
               </button>
+              <button
+                type="button"
+                className={tab === 'collaborators' ? 'active' : ''}
+                onClick={() => setTab('collaborators')}
+              >
+                <Award size={14} /> Colaboradores
+              </button>
             </div>
 
             {tab === 'devices' && (
@@ -580,6 +589,10 @@ export default function AdminPage() {
                   })
                 )}
               </div>
+            )}
+
+            {tab === 'collaborators' && (
+              <CollaboratorsAdminSection adminPin={unlockedPin} />
             )}
 
             {tab === 'ratings' && (

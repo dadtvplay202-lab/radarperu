@@ -90,12 +90,15 @@ export async function fetchRadars(filters = {}) {
   }
 }
 
-export async function createRadar(payload) {
-  const res = await request('/radars', {
+export async function createRadar(payload, userEmail = '', deviceId = '') {
+  const headers = {};
+  if (userEmail) headers['X-User-Email'] = String(userEmail).trim().toLowerCase();
+  if (deviceId) headers['X-Device-Id'] = String(deviceId).trim();
+  return request('/radars', {
     method: 'POST',
+    headers,
     body: JSON.stringify(payload),
   });
-  return res.data;
 }
 
 export async function confirmRadar(id) {
@@ -170,9 +173,13 @@ export async function fetchTrafficIncidents(bounds) {
   }
 }
 
-export async function createTrafficIncident(payload) {
+export async function createTrafficIncident(payload, userEmail = '', deviceId = '') {
+  const headers = {};
+  if (userEmail) headers['X-User-Email'] = String(userEmail).trim().toLowerCase();
+  if (deviceId) headers['X-Device-Id'] = String(deviceId).trim();
   return request('/traffic/incidents', {
     method: 'POST',
+    headers,
     body: JSON.stringify(payload),
   });
 }
@@ -323,4 +330,44 @@ export async function ingestLearnedRoad(payload) {
   } catch {
     // Silencioso en modo offline
   }
+}
+
+export async function fetchCollaboratorsOverview(adminPin, status = 'pending', type = 'all') {
+  const params = new URLSearchParams({ status, type });
+  return request(`/admin/collaborators/overview?${params.toString()}`, {
+    headers: { 'X-Admin-Pin': String(adminPin || '').trim() },
+  });
+}
+
+export async function fetchCollaboratorProfile(email, adminPin) {
+  const params = new URLSearchParams({ email: String(email || '').trim().toLowerCase() });
+  return request(`/admin/collaborators/profile?${params.toString()}`, {
+    headers: { 'X-Admin-Pin': String(adminPin || '').trim() },
+  });
+}
+
+export async function updateCollaboratorPlan(email, planTier, submissionsSuspended, adminPin) {
+  return request('/admin/collaborators/plan', {
+    method: 'POST',
+    headers: { 'X-Admin-Pin': String(adminPin || '').trim() },
+    body: JSON.stringify({
+      email: String(email || '').trim().toLowerCase(),
+      plan_tier: planTier,
+      submissions_suspended: Boolean(submissionsSuspended),
+    }),
+  });
+}
+
+export async function approveContribution(id, adminPin) {
+  return request(`/admin/collaborators/contributions/${id}/approve`, {
+    method: 'POST',
+    headers: { 'X-Admin-Pin': String(adminPin || '').trim() },
+  });
+}
+
+export async function rejectContribution(id, adminPin) {
+  return request(`/admin/collaborators/contributions/${id}/reject`, {
+    method: 'POST',
+    headers: { 'X-Admin-Pin': String(adminPin || '').trim() },
+  });
 }

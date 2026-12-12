@@ -100,9 +100,20 @@ final class RadarController
             ? ((int) $body['direction_deg']) % 360
             : null;
 
+        $userEmail = trim((string) ($_SERVER['HTTP_X_USER_EMAIL'] ?? $body['user_email'] ?? ''));
+        $deviceId = mb_substr(trim((string) ($_SERVER['HTTP_X_DEVICE_ID'] ?? $body['device_id'] ?? '')), 0, 64) ?: null;
+        $planInfo = CollaboratorsController::getUserPlanInfo($this->db, $userEmail !== '' ? $userEmail : null);
+        if ($planInfo['submissions_suspended']) {
+            Http::error('Tus aportes están temporalmente suspendidos por el administrador.', 403);
+        }
+
+        $isPremium = $planInfo['plan_tier'] === 'premium';
+        $radarStatus = $isPremium ? 'active' : 'pending';
+        $verifyStatus = $isPremium ? 'verified' : 'pending';
+
         $stmt = $this->db->prepare(
             'INSERT INTO radars (title, type, latitude, longitude, speed_limit_kmh, direction_deg, department, road_name, description, status, verification_status, last_seen_at)
-             VALUES (:title, :type, :lat, :lng, :speed_limit, :direction, :department, :road_name, :description, "active", "pending", NOW())'
+             VALUES (:title, :type, :lat, :lng, :speed_limit, :direction, :department, :road_name, :description, :status, :vstatus, NOW())'
         );
 
         $stmt->execute([
@@ -115,15 +126,37 @@ final class RadarController
             ':department' => trim((string) ($body['department'] ?? 'Lima')),
             ':road_name' => trim((string) ($body['road_name'] ?? '')) ?: null,
             ':description' => trim((string) ($body['description'] ?? '')) ?: null,
+            ':status' => $radarStatus,
+            ':vstatus' => $verifyStatus,
         ]);
 
         $newId = (int) $this->db->lastInsertId();
+        $contributionCode = CollaboratorsController::logContribution($this->db, [
+            'user_email' => $planInfo['email'],
+            'device_id' => $deviceId,
+            'user_plan' => $planInfo['plan_tier'],
+            'target_type' => 'radar',
+            'item_type' => $type,
+            'target_id' => $newId,
+            'title' => $title,
+            'description' => trim((string) ($body['description'] ?? '')) ?: trim((string) ($body['road_name'] ?? '')),
+            'latitude' => (float) $lat,
+            'longitude' => (float) $lng,
+            'speed_limit_kmh' => $speedLimit,
+            'status' => $isPremium ? 'approved' : 'pending',
+            'auto_published' => $isPremium,
+        ]);
+
         $fetch = $this->db->prepare('SELECT * FROM radars WHERE id = :id');
         $fetch->execute([':id' => $newId]);
 
         Http::json([
             'ok' => true,
-            'message' => 'Radar registrado correctamente.',
+            'auto_published' => $isPremium,
+            'contribution_code' => $contributionCode,
+            'message' => $isPremium
+                ? 'Radar publicado automáticamente (Plan Premium).'
+                : 'Aporte enviado a revisión del administrador (Plan Gratis).',
             'data' => $fetch->fetch(),
         ], 201);
     }

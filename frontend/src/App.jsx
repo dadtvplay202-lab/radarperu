@@ -245,6 +245,7 @@ export default function App() {
 
   const [repositionMode, setRepositionMode] = useState(false);
   const [canMoveRadars, setCanMoveRadars] = useState(false);
+  const [userPlan, setUserPlan] = useState('free');
   const [pendingRadarMove, setPendingRadarMove] = useState(null);
   const [savingRadarMove, setSavingRadarMove] = useState(false);
   const [bearing, setBearing] = useState(0);
@@ -377,6 +378,7 @@ export default function App() {
     if (!gmailAccount?.email) {
       skipAutoSyncRef.current = false;
       setCanMoveRadars(false);
+      setUserPlan('free');
       setRepositionMode(false);
       return;
     }
@@ -386,6 +388,7 @@ export default function App() {
       .then((res) => {
         if (!active || !res?.ok) return;
         setCanMoveRadars(Boolean(res.profile?.can_move_radars));
+        setUserPlan(res.profile?.plan_tier === 'premium' ? 'premium' : 'free');
         const cloudPlaces = res.profile?.saved_places || [];
         const cloudTimeline = res.profile?.timeline || [];
         if (res.exists && cloudPlaces.length) {
@@ -464,6 +467,7 @@ export default function App() {
     try {
       const res = await fetchSyncProfile(cleanEmail);
       setCanMoveRadars(Boolean(res?.profile?.can_move_radars));
+      setUserPlan(res?.profile?.plan_tier === 'premium' ? 'premium' : 'free');
       const cloudPlaces = res?.profile?.saved_places || [];
       const cloudTimeline = res?.profile?.timeline || [];
       const mergedPlaces = mergeCloudAndLocalPlaces(cloudPlaces, savedPlaces);
@@ -505,6 +509,7 @@ export default function App() {
     try {
       const res = await fetchSyncProfile(gmailAccount.email);
       setCanMoveRadars(Boolean(res?.profile?.can_move_radars));
+      setUserPlan(res?.profile?.plan_tier === 'premium' ? 'premium' : 'free');
       const mergedPlaces = mergeCloudAndLocalPlaces(
         res?.profile?.saved_places || [],
         savedPlaces
@@ -619,6 +624,11 @@ export default function App() {
   const toggleVoiceRecording = async () => {
     if (isRecordingVoice) {
       stopVoiceRecording();
+      return;
+    }
+
+    if (userPlan !== 'premium') {
+      showToast('El reporte por voz con publicación automática es exclusivo del Plan Premium');
       return;
     }
 
@@ -2224,12 +2234,13 @@ export default function App() {
 
   const handleCreateRadar = async (payload, photoFile) => {
     try {
-      const created = await createRadar(payload);
+      const res = await createRadar(payload, gmailAccount?.email || '', getOrCreateDeviceId());
+      const created = res?.data;
       if (photoFile && created?.id) {
         await uploadRadarPhoto(created.id, photoFile).catch(() => {});
       }
       await loadData();
-      showToast('Radar guardado en la base de datos');
+      showToast(res?.message || 'Radar guardado en la base de datos');
     } catch (err) {
       showToast(`No se pudo guardar: ${err.message}`);
     }
@@ -2237,9 +2248,9 @@ export default function App() {
 
   const handleCreateTraffic = async (payload) => {
     try {
-      await createTrafficIncident(payload);
+      const res = await createTrafficIncident(payload, gmailAccount?.email || '', getOrCreateDeviceId());
       await loadData();
-      showToast('Reporte de tráfico publicado en vivo');
+      showToast(res?.message || 'Reporte de tráfico publicado en vivo');
     } catch (err) {
       showToast(`No se pudo publicar: ${err.message}`);
     }

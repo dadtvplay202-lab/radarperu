@@ -16,10 +16,12 @@ require_once __DIR__ . '/../src/Controllers/RouteController.php';
 require_once __DIR__ . '/../src/Controllers/SyncController.php';
 require_once __DIR__ . '/../src/Controllers/AdminController.php';
 require_once __DIR__ . '/../src/Controllers/RoadKnowledgeController.php';
+require_once __DIR__ . '/../src/Controllers/CollaboratorsController.php';
 
 use RadarPeru\Config\Database;
 use RadarPeru\Config\Env;
 use RadarPeru\Controllers\AdminController;
+use RadarPeru\Controllers\CollaboratorsController;
 use RadarPeru\Controllers\RadarController;
 use RadarPeru\Controllers\RoadKnowledgeController;
 use RadarPeru\Controllers\RouteController;
@@ -68,6 +70,7 @@ $routeController = new RouteController($db);
 $syncController = new SyncController($db);
 $adminController = new AdminController($db);
 $roadKnowledgeController = new RoadKnowledgeController($db);
+$collaboratorsController = new CollaboratorsController($db);
 
 // Enrutamiento REST
 if ($uriPath === '/api/radars' && $method === 'GET') {
@@ -136,6 +139,16 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $adminController->overview();
 } elseif ($uriPath === '/api/admin/users/radar-permission' && $method === 'POST') {
     $adminController->setUserRadarPermission();
+} elseif ($uriPath === '/api/admin/collaborators/overview' && $method === 'GET') {
+    $collaboratorsController->overview();
+} elseif ($uriPath === '/api/admin/collaborators/profile' && $method === 'GET') {
+    $collaboratorsController->profile();
+} elseif ($uriPath === '/api/admin/collaborators/plan' && $method === 'POST') {
+    $collaboratorsController->updateUserPlan();
+} elseif (preg_match('#^/api/admin/collaborators/contributions/(\d+)/approve$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $collaboratorsController->approveContribution((int) $matches[1]);
+} elseif (preg_match('#^/api/admin/collaborators/contributions/(\d+)/reject$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $collaboratorsController->rejectContribution((int) $matches[1]);
 } elseif ($uriPath === '/api/voice-reports' && $method === 'POST') {
     $adminController->submitVoiceReport();
 } elseif (preg_match('#^/api/admin/voice-reports/(\d+)/approve$#', $uriPath, $matches) === 1 && $method === 'POST') {

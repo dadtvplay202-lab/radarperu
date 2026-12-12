@@ -2873,3 +2873,126 @@ body,
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
+
+/* Centro de Colaboradores en /admin */
+.collab-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.collab-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.collab-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.collab-card-header h3 {
+  margin: 0;
+  font-size: 0.98rem;
+}
+
+.collab-hint {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.collab-name-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-main);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  padding: 0;
+  font-size: 0.9rem;
+}
+
+.rank-num {
+  font-weight: 800;
+  color: var(--accent);
+}
+
+.collab-code {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.collab-plan-pill {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.collab-plan-pill.premium {
+  background: rgba(250, 204, 21, 0.2);
+  color: #fde047;
+  border: 1px solid rgba(250, 204, 21, 0.45);
+}
+
+.collab-plan-pill.free {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
+.badge-diamond {
+  background: #cffafe;
+  color: #0e7490;
+}
+
+.badge-gold {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.badge-silver {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.badge-bronze {
+  background: #ffedd5;
+  color: #9a3412;
+}
+
+.collab-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.collab-profile-grid b {
+  color: var(--text-main);
+}
+
+.collab-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.collab-filters select {
+  background: var(--bg-card);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 0.82rem;
+}

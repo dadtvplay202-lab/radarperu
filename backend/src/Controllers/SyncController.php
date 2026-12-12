@@ -65,16 +65,21 @@ final class SyncController
         $stmt->execute([':email' => $email]);
         $row = $stmt->fetch();
 
+        $planInfo = CollaboratorsController::getUserPlanInfo($this->db, $email);
+
         if (!$row) {
             Http::json([
                 'ok' => true,
                 'exists' => false,
                 'profile' => [
                     'email' => $email,
+                    'user_code' => $planInfo['user_code'],
                     'display_name' => null,
                     'saved_places' => [],
                     'timeline' => [],
                     'can_move_radars' => false,
+                    'plan_tier' => 'free',
+                    'submissions_suspended' => false,
                     'updated_at' => null,
                 ],
             ]);
@@ -88,10 +93,13 @@ final class SyncController
             'exists' => true,
             'profile' => [
                 'email' => $row['email'],
+                'user_code' => $planInfo['user_code'],
                 'display_name' => $row['display_name'],
                 'saved_places' => is_array($savedPlaces) ? $savedPlaces : [],
                 'timeline' => is_array($timeline) ? $timeline : [],
                 'can_move_radars' => (bool) ($row['can_move_radars'] ?? false),
+                'plan_tier' => $planInfo['plan_tier'],
+                'submissions_suspended' => $planInfo['submissions_suspended'],
                 'updated_at' => $row['updated_at'],
             ],
         ]);

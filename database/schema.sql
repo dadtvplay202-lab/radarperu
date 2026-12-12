@@ -243,3 +243,30 @@ CREATE TABLE IF NOT EXISTS learned_street_contributors (
   PRIMARY KEY (street_id, device_id),
   CONSTRAINT fk_lsc_street FOREIGN KEY (street_id) REFERENCES learned_streets(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- Tabla: collaborator_contributions (Centro de Colaboradores y Revisión)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS collaborator_contributions (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  contribution_code VARCHAR(32) NOT NULL UNIQUE,
+  user_email VARCHAR(150) NULL,
+  device_id VARCHAR(64) NULL,
+  user_plan ENUM('free', 'premium') NOT NULL DEFAULT 'free',
+  target_type ENUM('radar', 'traffic', 'road', 'voice') NOT NULL DEFAULT 'radar',
+  item_type VARCHAR(40) NOT NULL,
+  target_id INT UNSIGNED NULL,
+  title VARCHAR(180) NOT NULL,
+  description VARCHAR(255) NULL,
+  latitude DECIMAL(10, 7) NOT NULL,
+  longitude DECIMAL(10, 7) NOT NULL,
+  speed_limit_kmh SMALLINT UNSIGNED NULL,
+  photo_url VARCHAR(255) NULL,
+  status ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
+  auto_published TINYINT(1) NOT NULL DEFAULT 0,
+  reviewed_at TIMESTAMP NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_cc_email_status (user_email, status),
+  INDEX idx_cc_status_type (status, item_type),
+  INDEX idx_cc_coords (latitude, longitude)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

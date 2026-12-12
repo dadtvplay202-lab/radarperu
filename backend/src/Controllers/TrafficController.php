@@ -102,29 +102,62 @@ final class TrafficController
         $category = in_array($body['category'] ?? '', $allowedCategories, true) ? $body['category'] : 'congestion';
         $severity = in_array($body['severity'] ?? '', $allowedSeverities, true) ? $body['severity'] : 'moderate';
 
-        $durationSql = in_array($category, ['road_closed', 'construction', 'detour'], true)
-            ? 'DATE_ADD(NOW(), INTERVAL 30 DAY)'
-            : 'DATE_ADD(NOW(), INTERVAL 3 HOUR)';
+        $userEmail = trim((string) ($_SERVER['HTTP_X_USER_EMAIL'] ?? $body['user_email'] ?? ''));
+        $deviceId = mb_substr(trim((string) ($_SERVER['HTTP_X_DEVICE_ID'] ?? $body['device_id'] ?? '')), 0, 64) ?: null;
+        $planInfo = CollaboratorsController::getUserPlanInfo($this->db, $userEmail !== '' ? $userEmail : null);
+        if ($planInfo['submissions_suspended']) {
+            Http::error('Tus aportes están temporalmente suspendidos por el administrador.', 403);
+        }
 
-        $stmt = $this->db->prepare(
-            "INSERT INTO traffic_reports (source, category, severity, latitude, longitude, road_name, delay_seconds, description, expires_at)
-             VALUES (\"community\", :category, :severity, :lat, :lng, :road_name, :delay_seconds, :description, {$durationSql})"
-        );
+        $isPremium = $planInfo['plan_tier'] === 'premium';
+        $roadName = trim((string) ($body['road_name'] ?? '')) ?: null;
+        $newId = null;
 
-        $stmt->execute([
-            ':category' => $category,
-            ':severity' => $severity,
-            ':lat' => (float) $lat,
-            ':lng' => (float) $lng,
-            ':road_name' => trim((string) ($body['road_name'] ?? '')) ?: null,
-            ':delay_seconds' => max(0, (int) ($body['delay_seconds'] ?? 300)),
-            ':description' => mb_substr($description, 0, 255),
+        if ($isPremium) {
+            $durationSql = in_array($category, ['road_closed', 'construction', 'detour'], true)
+                ? 'DATE_ADD(NOW(), INTERVAL 30 DAY)'
+                : 'DATE_ADD(NOW(), INTERVAL 3 HOUR)';
+
+            $stmt = $this->db->prepare(
+                "INSERT INTO traffic_reports (source, category, severity, latitude, longitude, road_name, delay_seconds, description, expires_at)
+                 VALUES (\"community\", :category, :severity, :lat, :lng, :road_name, :delay_seconds, :description, {$durationSql})"
+            );
+
+            $stmt->execute([
+                ':category' => $category,
+                ':severity' => $severity,
+                ':lat' => (float) $lat,
+                ':lng' => (float) $lng,
+                ':road_name' => $roadName,
+                ':delay_seconds' => max(0, (int) ($body['delay_seconds'] ?? 300)),
+                ':description' => mb_substr($description, 0, 255),
+            ]);
+            $newId = (int) $this->db->lastInsertId();
+        }
+
+        $contributionCode = CollaboratorsController::logContribution($this->db, [
+            'user_email' => $planInfo['email'],
+            'device_id' => $deviceId,
+            'user_plan' => $planInfo['plan_tier'],
+            'target_type' => 'traffic',
+            'item_type' => $category,
+            'target_id' => $newId,
+            'title' => $roadName ?: mb_substr($description, 0, 120),
+            'description' => $description,
+            'latitude' => (float) $lat,
+            'longitude' => (float) $lng,
+            'status' => $isPremium ? 'approved' : 'pending',
+            'auto_published' => $isPremium,
         ]);
 
         Http::json([
             'ok' => true,
-            'message' => 'Incidente de tráfico registrado.',
-            'id' => (int) $this->db->lastInsertId(),
+            'auto_published' => $isPremium,
+            'contribution_code' => $contributionCode,
+            'message' => $isPremium
+                ? 'Incidente de tráfico publicado automáticamente (Plan Premium).'
+                : 'Reporte enviado a revisión del administrador (Plan Gratis).',
+            'id' => $newId,
         ], 201);
     }
 
