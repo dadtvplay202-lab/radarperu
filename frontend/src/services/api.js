@@ -134,6 +134,18 @@ export async function updateRadarLocation(id, latitude, longitude, userEmail = '
   });
 }
 
+export async function updateTrafficIncidentLocation(id, latitude, longitude, userEmail = '') {
+  const headers = {};
+  if (userEmail) {
+    headers['X-User-Email'] = String(userEmail).trim().toLowerCase();
+  }
+  return request(`/traffic/incidents/${id}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ latitude, longitude }),
+  });
+}
+
 export async function fetchTrafficStatus() {
   try {
     return await request('/traffic/status');

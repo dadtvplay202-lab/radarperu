@@ -28,8 +28,11 @@ final class TomTomTrafficProvider implements TrafficProviderInterface
 
     public function getIncidentsInBounds(float $minLat, float $minLng, float $maxLat, float $maxLng): array
     {
+        // Siempre incluir los reportes comunitarios guardados en MySQL (calles cerradas, desbordes, obras, etc.)
+        $community = $this->fallback->getIncidentsInBounds($minLat, $minLng, $maxLat, $maxLng);
+
         if (!$this->isConfigured()) {
-            return $this->fallback->getIncidentsInBounds($minLat, $minLng, $maxLat, $maxLng);
+            return $community;
         }
 
         // TomTom Traffic Incidents API v5 usa bbox: minLon,minLat,maxLon,maxLat
@@ -42,7 +45,7 @@ final class TomTomTrafficProvider implements TrafficProviderInterface
 
         $response = $this->httpGetJson($url);
         if ($response === null || !isset($response['incidents']) || !is_array($response['incidents'])) {
-            return $this->fallback->getIncidentsInBounds($minLat, $minLng, $maxLat, $maxLng);
+            return $community;
         }
 
         $normalized = [];
@@ -67,7 +70,7 @@ final class TomTomTrafficProvider implements TrafficProviderInterface
             ];
         }
 
-        return $normalized;
+        return array_merge($community, $normalized);
     }
 
     public function getFlowSegment(float $lat, float $lng): array

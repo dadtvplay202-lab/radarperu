@@ -152,6 +152,56 @@ final class TrafficController
         ]);
     }
 
+    /**
+     * Reubica un incidente de tráfico comunitario (solo usuarios autorizados con can_move_radars).
+     */
+    public function updateIncidentLocation(int $id): void
+    {
+        $email = mb_strtolower(trim((string) ($_SERVER['HTTP_X_USER_EMAIL'] ?? '')));
+        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            Http::error('Debes vincular tu correo Gmail autorizado para mover puntos en el mapa.', 403);
+        }
+        $perm = $this->db->prepare('SELECT can_move_radars FROM user_sync_profiles WHERE email = :email LIMIT 1');
+        $perm->execute([':email' => $email]);
+        if ((int) $perm->fetchColumn() !== 1) {
+            Http::error('Tu cuenta Gmail no tiene permiso para mover puntos. Solicítalo al administrador.', 403);
+        }
+
+        $body = Http::readJsonBody();
+        $lat = $body['latitude'] ?? null;
+        $lng = $body['longitude'] ?? null;
+        if (!is_numeric($lat) || !is_numeric($lng) || abs((float) $lat) > 90 || abs((float) $lng) > 180) {
+            Http::error('Coordenadas requeridas: latitude y longitude.', 422);
+        }
+
+        $stmt = $this->db->prepare(
+            'UPDATE traffic_reports SET latitude = :lat, longitude = :lng WHERE id = :id AND source = "community"'
+        );
+        $stmt->execute([
+            ':lat' => (float) $lat,
+            ':lng' => (float) $lng,
+            ':id' => $id,
+        ]);
+
+        if ($stmt->rowCount() === 0) {
+            $check = $this->db->prepare('SELECT id FROM traffic_reports WHERE id = :id AND source = "community"');
+            $check->execute([':id' => $id]);
+            if (!$check->fetch()) {
+                Http::error('Incidente comunitario no encontrado.', 404);
+            }
+        }
+
+        Http::json([
+            'ok' => true,
+            'message' => 'Ubicación de la alerta actualizada en MySQL.',
+            'data' => [
+                'id' => $id,
+                'latitude' => (float) $lat,
+                'longitude' => (float) $lng,
+            ],
+        ]);
+    }
+
     public function clearIncident(int $id): void
     {
         $sel = $this->db->prepare('SELECT category, reports_against FROM traffic_reports WHERE id = :id AND source = "community" LIMIT 1');

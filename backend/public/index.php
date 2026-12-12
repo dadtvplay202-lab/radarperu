@@ -107,6 +107,8 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $trafficController->clearIncident((int) $matches[1]);
 } elseif (preg_match('#^/api/traffic/incidents/(\d+)/confirm$#', $uriPath, $matches) === 1 && $method === 'POST') {
     $trafficController->confirmIncident((int) $matches[1]);
+} elseif (preg_match('#^/api/traffic/incidents/(\d+)$#', $uriPath, $matches) === 1 && $method === 'PATCH') {
+    $trafficController->updateIncidentLocation((int) $matches[1]);
 } elseif ($uriPath === '/api/traffic/flow' && $method === 'GET') {
     $trafficController->flow();
 } elseif (preg_match('#^/api/traffic/tile/(\d+)/(\d+)/(\d+)\.png$#', $uriPath, $matches) === 1 && $method === 'GET') {

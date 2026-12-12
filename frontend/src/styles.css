@@ -2836,3 +2836,25 @@ body,
 .origin-pin:active {
   cursor: grabbing;
 }
+
+.route-blocked-warning {
+  margin-top: 7px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.2);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+  font-size: 0.74rem;
+  line-height: 1.35;
+}
+
+.route-detour-badge {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(74, 222, 128, 0.45);
+  color: #86efac;
+  font-size: 0.73rem;
+  font-weight: 600;
+}

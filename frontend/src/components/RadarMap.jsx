@@ -253,12 +253,12 @@ const TRAFFIC_PIN_DIMS = {
   lg: { size: 22, anchor: 11, popup: -11 },
 };
 
-function createTrafficIcon(category, tier = 'sm') {
+function createTrafficIcon(category, tier = 'sm', draggable = false) {
   const meta = TRAFFIC_META[category] || TRAFFIC_META.congestion;
   const { size, anchor, popup } = TRAFFIC_PIN_DIMS[tier] || TRAFFIC_PIN_DIMS.sm;
   return L.divIcon({
     className: 'custom-traffic-icon',
-    html: `<div class="radar-pin traffic-pin traffic-pin-${tier}" style="background:${meta.color}"><span>${meta.badge}</span></div>`,
+    html: `<div class="radar-pin traffic-pin traffic-pin-${tier} ${draggable ? 'radar-pin-draggable' : ''}" style="background:${meta.color}"><span>${meta.badge}</span></div>`,
     iconSize: [size, size],
     iconAnchor: [anchor, anchor],
     popupAnchor: [0, popup],
@@ -269,14 +269,21 @@ const trafficIcons = Object.fromEntries(
   Object.keys(TRAFFIC_META).map((cat) => [
     cat,
     {
-      sm: createTrafficIcon(cat, 'sm'),
-      md: createTrafficIcon(cat, 'md'),
-      lg: createTrafficIcon(cat, 'lg'),
+      sm: createTrafficIcon(cat, 'sm', false),
+      md: createTrafficIcon(cat, 'md', false),
+      lg: createTrafficIcon(cat, 'lg', false),
+      draggable: createTrafficIcon(cat, 'lg', true),
     },
   ])
 );
 
-function TrafficMarkers({ incidents, onConfirmTrafficIncident, onClearTrafficIncident }) {
+function TrafficMarkers({
+  incidents,
+  repositionMode = false,
+  onMoveTrafficIncident,
+  onConfirmTrafficIncident,
+  onClearTrafficIncident,
+}) {
   const map = useMap();
   const [zoom, setZoom] = useState(() => map.getZoom());
 
@@ -291,11 +298,23 @@ function TrafficMarkers({ incidents, onConfirmTrafficIncident, onClearTrafficInc
   return incidents.map((inc, idx) => {
     const tMeta = TRAFFIC_META[inc.category] || TRAFFIC_META.congestion;
     const iconSet = trafficIcons[inc.category] || trafficIcons.congestion;
+    const canDrag = repositionMode && inc.source !== 'tomtom' && Boolean(inc.id) && Boolean(onMoveTrafficIncident);
     return (
       <Marker
-        key={`traffic-${inc.id || idx}-${tier}`}
+        key={`traffic-${inc.id || idx}-${canDrag ? 'drag' : tier}`}
         position={[Number(inc.latitude), Number(inc.longitude)]}
-        icon={iconSet[tier] || iconSet.sm}
+        icon={canDrag ? iconSet.draggable : iconSet[tier] || iconSet.sm}
+        draggable={canDrag}
+        eventHandlers={
+          canDrag
+            ? {
+                dragend: (e) => {
+                  const pos = e.target.getLatLng();
+                  onMoveTrafficIncident(inc.id, pos.lat, pos.lng);
+                },
+              }
+            : undefined
+        }
       >
         <Popup>
           <div className="radar-popup">
@@ -564,6 +583,7 @@ export default function RadarMap({
   onClearTrafficIncident,
   onUploadRadarPhoto,
   onMoveRadar,
+  onMoveTrafficIncident,
   repositionMode,
   bearing,
   onBearingChange,
@@ -841,6 +861,8 @@ export default function RadarMap({
       {showTrafficLayer && (
         <TrafficMarkers
           incidents={trafficIncidents}
+          repositionMode={repositionMode}
+          onMoveTrafficIncident={onMoveTrafficIncident}
           onConfirmTrafficIncident={onConfirmTrafficIncident}
           onClearTrafficIncident={onClearTrafficIncident}
         />

@@ -436,7 +436,7 @@ export async function fetchDrivingRoute(origin, destination, options = {}) {
     const dLatPerMeter = 1 / 111320;
     const dLngPerMeter = 1 / (111320 * Math.cos((bLat * Math.PI) / 180));
 
-    // Desvíos perpendiculares alrededor del bloqueo (300 m, 750 m y 1300 m) para saltar a avenidas paralelas
+    // Desvíos perpendiculares alrededor del bloqueo (urbanos 350m-1.4km y carreteras 5km-15km)
     const candidateSpecs = [
       { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 90) % 360, dist: 350 },
       { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 270) % 360, dist: 350 },
@@ -445,6 +445,14 @@ export async function fetchDrivingRoute(origin, destination, options = {}) {
       { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 90) % 360, dist: 1400 },
       { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 270) % 360, dist: 1400 },
     ];
+    if (directDist > 8000) {
+      candidateSpecs.push(
+        { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 90) % 360, dist: 5000 },
+        { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 270) % 360, dist: 5000 },
+        { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 90) % 360, dist: 15000 },
+        { baseLat: bLat, baseLng: bLng, deg: (toDestBearing + 270) % 360, dist: 15000 }
+      );
+    }
 
     const detourCandidates = await Promise.all(
       candidateSpecs.map(async ({ baseLat, baseLng, deg, dist }) => {
@@ -487,11 +495,14 @@ export async function fetchDrivingRoute(origin, destination, options = {}) {
     if (seenSignatures.has(sig)) continue;
     seenSignatures.add(sig);
 
-    const formatted = formatOsrmRoute(
-      cand.osrmRoute,
-      cand.hits.length === 0 && avoidedClosedStreet,
-      travelMode
-    );
+    const formatted = {
+      ...formatOsrmRoute(
+        cand.osrmRoute,
+        cand.hits.length === 0 && avoidedClosedStreet,
+        travelMode
+      ),
+      blockedHits: cand.hits,
+    };
     uniqueRoutes.push(formatted);
     if (uniqueRoutes.length >= 3) break;
   }
@@ -500,7 +511,10 @@ export async function fetchDrivingRoute(origin, destination, options = {}) {
     ? [preferredLearnedRoute, ...uniqueRoutes].slice(0, 3)
     : uniqueRoutes;
   const primary =
-    finalList[0] || formatOsrmRoute(best.osrmRoute, avoidedClosedStreet, travelMode);
+    finalList[0] || {
+      ...formatOsrmRoute(best.osrmRoute, avoidedClosedStreet, travelMode),
+      blockedHits: best.hits,
+    };
   return {
     ...primary,
     alternatives: finalList,

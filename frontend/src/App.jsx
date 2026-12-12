@@ -53,6 +53,7 @@ import {
   submitTripRating,
   submitVoiceReport,
   updateRadarLocation,
+  updateTrafficIncidentLocation,
   uploadRadarPhoto,
 } from './services/api';
 import {
@@ -847,14 +848,15 @@ export default function App() {
     return mapZoom >= 12 ? radars : [];
   }, [radars, repositionMode, route, gpsActive, userPosition, mapZoom]);
 
-  // Mostrar incidentes de tráfico solo cerca de la ruta, del GPS o con zoom cercano
+  // Mostrar siempre reportes comunitarios; filtrar incidentes TomTom por ruta, GPS o zoom
   const visibleTrafficIncidents = useMemo(() => {
     if (!showTrafficLayer || !trafficIncidents.length) return [];
 
-    // 1. Si hay una ruta activa, mostrar solo incidentes por donde pasa la ruta (<= 55 m)
+    // 1. Si hay una ruta activa, mostrar todos los reportes comunitarios + TomTom sobre la ruta (<= 55 m)
     if (route?.polyline?.length >= 2) {
       return trafficIncidents.filter(
         (inc) =>
+          inc.source !== 'tomtom' ||
           distanceToPolylineMeters(
             { lat: Number(inc.latitude), lng: Number(inc.longitude) },
             route.polyline
@@ -862,10 +864,11 @@ export default function App() {
       );
     }
 
-    // 2. Si el GPS está activo, mostrar incidentes a <= 2.5 km del conductor
+    // 2. Si el GPS está activo, mostrar todos los reportes comunitarios + TomTom a <= 2.5 km
     if (gpsActive && userPosition) {
       return trafficIncidents.filter(
         (inc) =>
+          inc.source !== 'tomtom' ||
           haversineMeters(
             userPosition.lat,
             userPosition.lng,
@@ -1469,11 +1472,22 @@ export default function App() {
         setMobileSheetOpen(false);
         setTimeline(addVisitToTimeline({ label: end.label || 'Destino', lat: end.lat, lng: end.lng }));
         if (!preserveFollow) {
-          showToast(
-            computed.avoidedClosedStreet
-              ? `Ruta por vías principales (evitando calle cerrada): ${computed.distanceKm} km`
-              : `Ruta lista: ${computed.distanceKm} km (${formatDuration(computed.durationMin)})`
-          );
+          if (computed.blockedHits?.length > 0) {
+            const firstHit = computed.blockedHits[0];
+            const detail = firstHit.description || firstHit.road_name || 'sin paso';
+            showToast(`⛔ Alerta: vía cerrada en tu ruta (${detail})`);
+            if (voiceAlerts) {
+              speakSpanish(`Atención, hay una vía cerrada en tu ruta: ${detail}.`, {
+                interrupt: true,
+              });
+            }
+          } else {
+            showToast(
+              computed.avoidedClosedStreet
+                ? `Ruta por vías alternas (evitando vía cerrada): ${computed.distanceKm} km`
+                : `Ruta lista: ${computed.distanceKm} km (${formatDuration(computed.durationMin)})`
+            );
+          }
         }
 
         saveRoute({
@@ -2291,6 +2305,7 @@ export default function App() {
     if (!target) return;
 
     setPendingRadarMove({
+      kind: 'radar',
       id,
       title: target.title,
       prevLat: Number(target.latitude),
@@ -2303,29 +2318,67 @@ export default function App() {
     );
   };
 
+  const handleMoveTrafficIncident = (id, lat, lng) => {
+    if (!canMoveRadars || !gmailAccount?.email) {
+      showToast('No tienes permiso para mover alertas en el mapa');
+      return;
+    }
+    const target = trafficIncidents.find((inc) => inc.id === id);
+    if (!target) return;
+
+    setPendingRadarMove({
+      kind: 'traffic',
+      id,
+      title: target.road_name || target.description || 'Alerta de tráfico',
+      prevLat: Number(target.latitude),
+      prevLng: Number(target.longitude),
+      lat: Number(lat),
+      lng: Number(lng),
+    });
+    setTrafficIncidents((prev) =>
+      prev.map((inc) => (inc.id === id ? { ...inc, latitude: lat, longitude: lng } : inc))
+    );
+  };
+
   const handleCancelRadarMove = () => {
     if (!pendingRadarMove) return;
-    const { id, prevLat, prevLng } = pendingRadarMove;
-    setRadars((prev) =>
-      prev.map((r) => (r.id === id ? { ...r, latitude: prevLat, longitude: prevLng } : r))
-    );
+    const { kind, id, prevLat, prevLng } = pendingRadarMove;
+    if (kind === 'traffic') {
+      setTrafficIncidents((prev) =>
+        prev.map((inc) => (inc.id === id ? { ...inc, latitude: prevLat, longitude: prevLng } : inc))
+      );
+    } else {
+      setRadars((prev) =>
+        prev.map((r) => (r.id === id ? { ...r, latitude: prevLat, longitude: prevLng } : r))
+      );
+    }
     setPendingRadarMove(null);
     showToast('Movimiento cancelado');
   };
 
   const handleConfirmRadarMove = async () => {
     if (!pendingRadarMove || !gmailAccount?.email) return;
-    const { id, lat, lng, prevLat, prevLng } = pendingRadarMove;
+    const { kind, id, lat, lng, prevLat, prevLng } = pendingRadarMove;
     setSavingRadarMove(true);
     try {
-      await updateRadarLocation(id, lat, lng, gmailAccount.email);
+      if (kind === 'traffic') {
+        await updateTrafficIncidentLocation(id, lat, lng, gmailAccount.email);
+      } else {
+        await updateRadarLocation(id, lat, lng, gmailAccount.email);
+      }
       setPendingRadarMove(null);
       setRepositionMode(false);
       showToast('Nueva ubicación guardada. Reubicación finalizada.');
     } catch (err) {
-      setRadars((prev) =>
-        prev.map((r) => (r.id === id ? { ...r, latitude: prevLat, longitude: prevLng } : r))
-      );
+      if (kind === 'traffic') {
+        setTrafficIncidents((prev) =>
+          prev.map((inc) => (inc.id === id ? { ...inc, latitude: prevLat, longitude: prevLng } : inc))
+        );
+      } else {
+        setRadars((prev) =>
+          prev.map((r) => (r.id === id ? { ...r, latitude: prevLat, longitude: prevLng } : r))
+        );
+      }
       setPendingRadarMove(null);
       showToast(err?.message || 'No se pudo guardar la nueva ubicación');
     } finally {
@@ -2620,6 +2673,20 @@ export default function App() {
                       📷 {formatRouteCameras(routeAlerts.cameras, true)}
                     </span>
                   </div>
+                  {route.blockedHits?.length > 0 && (
+                    <div className="route-blocked-warning" role="alert">
+                      ⛔ <strong>Vía cerrada en esta ruta:</strong>{' '}
+                      {route.blockedHits[0].description || route.blockedHits[0].road_name || 'Sin paso'}
+                      {route.blockedHits.length > 1
+                        ? ` (+${route.blockedHits.length - 1} más)`
+                        : ''}
+                    </div>
+                  )}
+                  {route.avoidedClosedStreet && !route.blockedHits?.length && (
+                    <div className="route-detour-badge">
+                      ↪️ Desvío aplicado evitando vía cerrada
+                    </div>
+                  )}
                   {route.travelMode !== 'walking' && routeAlerts.tolls.length > 0 && (
                     <p className="route-toll-names">{formatTollNames(routeAlerts.tolls)}</p>
                   )}
@@ -2833,6 +2900,7 @@ export default function App() {
           onClearTrafficIncident={handleClearTrafficIncident}
           onUploadRadarPhoto={handleUploadRadarPhoto}
           onMoveRadar={handleMoveRadar}
+          onMoveTrafficIncident={handleMoveTrafficIncident}
           repositionMode={repositionMode}
           bearing={bearing}
           onBearingChange={setBearing}
