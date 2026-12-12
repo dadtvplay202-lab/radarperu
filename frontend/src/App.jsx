@@ -921,7 +921,7 @@ export default function App() {
     roadLookupControllerRef.current = controller;
 
     fetchRoadSpeedLimit(targetPos.lat, targetPos.lng, controller.signal, {
-      deviceId: deviceIdRef.current,
+      deviceId: getOrCreateDeviceId(),
       speedKmh: targetPos.speedKmh,
       heading: targetPos.heading,
       accuracy: targetPos.accuracy,
