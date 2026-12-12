@@ -612,3 +612,235 @@ export async function searchPlacesPeru(query, bias = null) {
     return [];
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Grifos y estacionamientos reales cercanos (OpenStreetMap Overpass) */
+/* ------------------------------------------------------------------ */
+
+const OSM_PLACES_CACHE = new Map();
+const OSM_PLACES_TTL_MS = 15 * 60 * 1000;
+
+function buildOsmAddress(tags) {
+  if (!tags) return '';
+  const street = tags['addr:street'] || tags['addr:place'] || '';
+  const num = tags['addr:housenumber'] || '';
+  const district = tags['addr:suburb'] || tags['addr:city'] || tags['addr:district'] || '';
+  return [[street, num].filter(Boolean).join(' '), district].filter(Boolean).join(', ');
+}
+
+/**
+ * Busca grifos ('fuel') o estacionamientos ('parking') reales alrededor de (lat, lng)
+ * en OpenStreetMap (Nominatim viewbox + Overpass en paralelo) para todo Perú y LATAM.
+ */
+export async function fetchNearbyOsmPlaces(lat, lng, kind = 'fuel', radiusMeters) {
+  const latNum = Number(lat);
+  const lngNum = Number(lng);
+  if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) return [];
+
+  const radius = radiusMeters || (kind === 'fuel' ? 12000 : 7000);
+  const cacheKey = `${latNum.toFixed(2)}|${lngNum.toFixed(2)}|${kind}`;
+  const cached = OSM_PLACES_CACHE.get(cacheKey);
+  if (cached && cached.data.length > 0 && Date.now() - cached.at < OSM_PLACES_TTL_MS) {
+    return cached.data;
+  }
+
+  const amenity = kind === 'parking' ? 'parking' : 'fuel';
+  const dLat = radius / 111320;
+  const dLng = radius / (111320 * Math.max(0.2, Math.cos((latNum * Math.PI) / 180)));
+  const north = (latNum + dLat).toFixed(5);
+  const south = (latNum - dLat).toFixed(5);
+  const west = (lngNum - dLng).toFixed(5);
+  const east = (lngNum + dLng).toFixed(5);
+
+  const nominatimUrl =
+    `https://nominatim.openstreetmap.org/search?format=json` +
+    `&q=${encodeURIComponent(amenity)}` +
+    `&viewbox=${west},${north},${east},${south}&bounded=1` +
+    `&limit=30&addressdetails=1&extratags=1&accept-language=es`;
+
+  const nominatimPromise = fetchWithTimeout(nominatimUrl, {}, 7000)
+    .then(async (res) => {
+      if (!res.ok) return [];
+      const rows = await res.json();
+      if (!Array.isArray(rows)) return [];
+      const out = [];
+      for (const r of rows) {
+        if (r.class !== 'amenity' || r.type !== amenity) continue;
+        const elLat = Number(r.lat);
+        const elLng = Number(r.lon);
+        if (!Number.isFinite(elLat) || !Number.isFinite(elLng)) continue;
+        const extra = r.extratags || {};
+        if (kind === 'parking' && (extra.access === 'private' || extra.access === 'no')) continue;
+        const addrObj = r.address || {};
+        const road = addrObj.road || addrObj.pedestrian || addrObj.suburb || '';
+        const city = addrObj.city || addrObj.town || addrObj.village || addrObj.municipality || '';
+        const address = [road, city].filter(Boolean).join(', ') || (r.display_name || '').split(',').slice(0, 3).join(', ').trim();
+
+        if (kind === 'fuel') {
+          const brand = extra.brand || extra.operator || r.name || '';
+          const rawName = r.name
+            ? road
+              ? `${r.name} – ${road}`
+              : r.name
+            : road
+              ? `Grifo ${road}`
+              : 'Grifo / Estación de servicio';
+          out.push({
+            id: `osm-fuel-${r.osm_type || 'n'}-${r.osm_id || r.place_id}`,
+            isOsm: true,
+            name: rawName,
+            brand: brand || 'Grifo',
+            latitude: elLat,
+            longitude: elLng,
+            address,
+            is_24h: extra.opening_hours === '24/7' ? 1 : 0,
+            price_regular: null,
+            price_premium: null,
+            price_diesel: null,
+            price_glp: null,
+            price_gnv: null,
+            confirmations: 0,
+            verification_status: 'verified',
+            source: 'osm',
+          });
+        } else {
+          const operator = extra.operator || '';
+          const rawName = r.name
+            ? r.name
+            : road
+              ? `Estacionamiento – ${road}`
+              : 'Estacionamiento público';
+          const isCovered =
+            extra.parking === 'multi-storey' ||
+            extra.parking === 'underground' ||
+            extra.covered === 'yes'
+              ? 1
+              : 0;
+          const capacity = parseInt(extra.capacity, 10);
+          out.push({
+            id: `osm-parking-${r.osm_type || 'n'}-${r.osm_id || r.place_id}`,
+            isOsm: true,
+            name: rawName,
+            operator,
+            latitude: elLat,
+            longitude: elLng,
+            address,
+            hourly_rate: null,
+            daily_rate: null,
+            schedule: extra.opening_hours || 'Sin horario registrado',
+            availability: 'available',
+            is_covered: isCovered,
+            spots_approx: Number.isFinite(capacity) && capacity > 0 ? capacity : null,
+            confirmations: 0,
+            verification_status: 'verified',
+            source: 'osm',
+          });
+        }
+      }
+      return out;
+    })
+    .catch(() => []);
+
+  const ql =
+    `[out:json][timeout:6];(` +
+    `node["amenity"="${amenity}"](${south},${west},${north},${east});` +
+    `way["amenity"="${amenity}"](${south},${west},${north},${east});` +
+    `);out center;`;
+
+  const overpassPromise = Promise.any(
+    OVERPASS_ENDPOINTS.map(async (endpoint) => {
+      const res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body: `data=${encodeURIComponent(ql)}`,
+        },
+        6000
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      const els = Array.isArray(json?.elements) ? json.elements : [];
+      if (els.length === 0) throw new Error('empty');
+      return els;
+    })
+  )
+    .then((elements) => {
+      const out = [];
+      for (const el of elements) {
+        const elLat = Number(el.lat ?? el.center?.lat);
+        const elLng = Number(el.lon ?? el.center?.lon);
+        if (!Number.isFinite(elLat) || !Number.isFinite(elLng)) continue;
+        const tags = el.tags || {};
+        if (kind === 'parking' && (tags.access === 'private' || tags.access === 'no')) continue;
+        const address = buildOsmAddress(tags);
+        if (kind === 'fuel') {
+          const brand = tags.brand || tags.operator || '';
+          const rawName = tags.name || (brand ? `Grifo ${brand}` : 'Grifo / Estación de servicio');
+          out.push({
+            id: `osm-fuel-${el.type}-${el.id}`,
+            isOsm: true,
+            name: rawName,
+            brand: brand || 'Grifo',
+            latitude: elLat,
+            longitude: elLng,
+            address: address || tags['addr:full'] || '',
+            is_24h: tags.opening_hours === '24/7' ? 1 : 0,
+            price_regular: null,
+            price_premium: null,
+            price_diesel: null,
+            price_glp: null,
+            price_gnv: null,
+            confirmations: 0,
+            verification_status: 'verified',
+            source: 'osm',
+          });
+        } else {
+          const operator = tags.operator || '';
+          const rawName = tags.name || (operator ? `Estacionamiento ${operator}` : 'Estacionamiento público');
+          const isCovered =
+            tags.parking === 'multi-storey' ||
+            tags.parking === 'underground' ||
+            tags.covered === 'yes'
+              ? 1
+              : 0;
+          const capacity = parseInt(tags.capacity, 10);
+          out.push({
+            id: `osm-parking-${el.type}-${el.id}`,
+            isOsm: true,
+            name: rawName,
+            operator,
+            latitude: elLat,
+            longitude: elLng,
+            address: address || tags['addr:full'] || '',
+            hourly_rate: null,
+            daily_rate: null,
+            schedule: tags.opening_hours || 'Sin horario registrado',
+            availability: 'available',
+            is_covered: isCovered,
+            spots_approx: Number.isFinite(capacity) && capacity > 0 ? capacity : null,
+            confirmations: 0,
+            verification_status: 'verified',
+            source: 'osm',
+          });
+        }
+      }
+      return out;
+    })
+    .catch(() => []);
+
+  const [nomItems, ovItems] = await Promise.all([nominatimPromise, overpassPromise]);
+  const combined = [...nomItems, ...ovItems];
+  const deduped = [];
+  for (const item of combined) {
+    const isDup = deduped.some(
+      (d) => haversineMeters(d.latitude, d.longitude, item.latitude, item.longitude) < 60
+    );
+    if (!isDup) deduped.push(item);
+  }
+
+  if (deduped.length > 0) {
+    OSM_PLACES_CACHE.set(cacheKey, { at: Date.now(), data: deduped });
+  }
+  return deduped;
+}

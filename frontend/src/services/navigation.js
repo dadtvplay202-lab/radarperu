@@ -966,11 +966,83 @@ export function inferSpeedLimitFromRoad({ roadName, highway, maxspeed } = {}) {
   return 30;
 }
 
+const OVERPASS_SPEED_MIRRORS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+];
+
+const HIGHWAY_PRIORITY = {
+  motorway: 6,
+  trunk: 5,
+  primary: 4,
+  secondary: 3,
+  tertiary: 2,
+  unclassified: 1,
+  residential: 0,
+  living_street: 0,
+};
+
+function fetchWithQuickTimeout(url, options = {}, timeoutMs = 4000, externalSignal = null) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  return fetch(url, { ...options, signal: controller.signal }).finally(() => {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  });
+}
+
+async function queryOverpassBestWay(lat, lng, signal) {
+  const query = `[out:json][timeout:4];way(around:45,${lat},${lng})["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$"];out geom;`;
+  const encoded = encodeURIComponent(query);
+
+  const attempts = OVERPASS_SPEED_MIRRORS.map(async (endpoint) => {
+    const res = await fetchWithQuickTimeout(
+      `${endpoint}?data=${encoded}`,
+      { headers: { Accept: 'application/json' } },
+      4000,
+      signal
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (!Array.isArray(data?.elements)) throw new Error('Invalid Overpass payload');
+    return data.elements;
+  });
+
+  const elements = await Promise.any(attempts);
+  const ways = elements
+    .filter((way) => way.tags?.highway && way.geometry?.length >= 2)
+    .map((way) => {
+      const geometry = way.geometry.map((point) => [point.lat, point.lon]);
+      const distance = distanceToPolylineMeters({ lat, lng }, geometry);
+      const baseHw = String(way.tags.highway || '').replace(/_link$/, '');
+      const rank = HIGHWAY_PRIORITY[baseHw] ?? 0;
+      // En cruces de avenidas con calles laterales, dar leve prioridad a la vía principal si la distancia es similar (<= 10 m de diferencia)
+      const effectiveDist = distance - rank * 2.5;
+      return { ...way, geometry, distance, effectiveDist };
+    })
+    .filter((w) => w.distance <= 45)
+    .sort((a, b) => a.effectiveDist - b.effectiveDist);
+
+  return ways[0] || null;
+}
+
 /**
  * Consulta con prioridad:
  *  1. Buscar primero en la base propia de Radar Perú (/api/roads/lookup).
  *  2. Si la encuentra y no requiere revalidación, usar sus datos y enriquecer velocidad/sentido.
- *  3. Si no la encuentra, consultar OpenStreetMap (Overpass / Nominatim, manteniendo atribución).
+ *  3. Si no la encuentra, consultar OpenStreetMap (Overpass rápido con espejos + Nominatim en paralelo).
  *  4. Guardar la vía descubierta en Radar Perú (/api/roads/ingest) para validación progresiva.
  */
 export async function fetchRoadSpeedLimit(lat, lng, signal, telemetryCtx = null) {
@@ -995,6 +1067,10 @@ export async function fetchRoadSpeedLimit(lat, lng, signal, telemetryCtx = null)
       });
     }
 
+    const stableWayId =
+      localRoad.osm_way_id ||
+      (localRoad.id ? `rp:${localRoad.id}` : `road:${normalizeRoadText(localRoad.street_name)}`);
+
     return {
       speedLimit:
         localRoad.max_speed_kmh ||
@@ -1003,6 +1079,7 @@ export async function fetchRoadSpeedLimit(lat, lng, signal, telemetryCtx = null)
           highway: localRoad.highway_type,
         }),
       roadName: localRoad.street_name,
+      wayId: stableWayId,
       directionLabel: localRoad.direction_label,
       avgSpeedKmh: localRoad.avg_speed_kmh,
       uniqueUsersCount: localRoad.unique_users_count,
@@ -1011,74 +1088,67 @@ export async function fetchRoadSpeedLimit(lat, lng, signal, telemetryCtx = null)
     };
   }
 
-  // Prioridad 3: consultar OpenStreetMap si Radar Perú aún no tiene el tramo
-  const query = `[out:json][timeout:6];way(around:45,${lat},${lng})["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$"];out geom;`;
-  const url = `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`;
+  // Prioridad 3: consultar Overpass (con espejos y timeout 4s) y Nominatim en paralelo
+  const overpassPromise = queryOverpassBestWay(lat, lng, signal).catch(() => null);
+  const nominatimPromise = fetchWithQuickTimeout(
+    `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=jsonv2&zoom=17`,
+    { headers: { Accept: 'application/json' } },
+    4000,
+    signal
+  )
+    .then((res) => (res.ok ? res.json() : null))
+    .catch(() => null);
 
-  try {
-    const res = await fetch(url, { signal });
-    if (res.ok) {
-      const data = await res.json();
-      const ways = (data.elements || [])
-        .filter((way) => way.tags?.highway && way.geometry?.length >= 2)
-        .map((way) => {
-          const geometry = way.geometry.map((point) => [point.lat, point.lon]);
-          return { ...way, geometry, distance: distanceToPolylineMeters({ lat, lng }, geometry) };
-        })
-        .sort((a, b) => a.distance - b.distance);
-      if (ways[0]?.distance <= 45) {
-        const { tags: best, id, geometry } = ways[0];
-        const maxspeed = parseMaxspeedTag(best.maxspeed);
-        const roadName = best.name || best.ref || '';
-        const speedLimit = inferSpeedLimitFromRoad({
-          roadName,
-          highway: best.highway,
-          maxspeed: best.maxspeed,
-        });
-
-        // Prioridad 4: guardar la vía nueva en Radar Perú para futuros conductores
-        if (roadName) {
-          ingestLearnedRoad({
-            latitude: lat,
-            longitude: lng,
-            street_name: roadName,
-            highway_type: best.highway,
-            max_speed_kmh: speedLimit,
-            speed_kmh: telemetryCtx?.speedKmh,
-            heading: telemetryCtx?.heading,
-            accuracy: telemetryCtx?.accuracy,
-            device_id: telemetryCtx?.deviceId,
-            source: 'osm',
-          });
-        }
-
-        return {
-          speedLimit,
-          roadName,
-          source: maxspeed ? 'osm_maxspeed' : 'osm_highway',
-          wayId: id,
-          geometry,
-        };
-      }
-    }
-  } catch {
-    // Continuar con respaldo Nominatim si Overpass falla o limita
-  }
+  const bestWay = await overpassPromise;
   if (signal?.aborted) return null;
 
-  // Respaldo con Nominatim reverse para identificar el nombre de la vía (ej. Av. Universitaria -> 50)
-  const revUrl = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=jsonv2&zoom=17`;
-  const revRes = await fetch(revUrl, {
-    signal,
-    headers: { Accept: 'application/json' },
-  });
-  if (!revRes.ok) return null;
+  if (bestWay) {
+    const { tags: best, id, geometry } = bestWay;
+    const maxspeed = parseMaxspeedTag(best.maxspeed);
+    const roadName = best.name || best.ref || '';
+    const speedLimit = inferSpeedLimitFromRoad({
+      roadName,
+      highway: best.highway,
+      maxspeed: best.maxspeed,
+    });
 
-  const revData = await revRes.json();
+    if (roadName) {
+      ingestLearnedRoad({
+        latitude: lat,
+        longitude: lng,
+        street_name: roadName,
+        highway_type: best.highway,
+        max_speed_kmh: speedLimit,
+        speed_kmh: telemetryCtx?.speedKmh,
+        heading: telemetryCtx?.heading,
+        accuracy: telemetryCtx?.accuracy,
+        device_id: telemetryCtx?.deviceId,
+        source: 'osm',
+      });
+    }
+
+    return {
+      speedLimit,
+      roadName,
+      source: maxspeed ? 'osm_maxspeed' : 'osm_highway',
+      wayId: id,
+      geometry,
+    };
+  }
+
+  // Respaldo rápido con Nominatim reverse (ya lanzado en paralelo)
+  const revData = await nominatimPromise;
+  if (signal?.aborted || !revData) return null;
+
   const roadName = revData?.address?.road || revData?.name || '';
   if (!roadName) return null;
 
   const inferredLimit = inferSpeedLimitFromRoad({ roadName });
+  const fallbackWayId =
+    revData?.osm_type === 'way' && revData?.osm_id
+      ? Number(revData.osm_id)
+      : `road:${normalizeRoadText(roadName)}`;
+
   ingestLearnedRoad({
     latitude: lat,
     longitude: lng,
@@ -1094,6 +1164,7 @@ export async function fetchRoadSpeedLimit(lat, lng, signal, telemetryCtx = null)
   return {
     speedLimit: inferredLimit,
     roadName,
+    wayId: fallbackWayId,
     source: 'nominatim_road',
   };
 }

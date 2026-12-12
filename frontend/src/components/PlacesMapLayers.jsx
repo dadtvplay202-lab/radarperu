@@ -104,10 +104,16 @@ function FuelStationMarker({ station, onConfirmFuel, onUpdateFuelPrices, onNavig
             </span>
             <span
               className={`popup-verify ${
-                station.verification_status === 'verified' ? 'badge-verified' : 'badge-pending'
+                station.isOsm || station.verification_status === 'verified'
+                  ? 'badge-verified'
+                  : 'badge-pending'
               }`}
             >
-              {station.verification_status === 'verified' ? '✅ Verificado' : '⏳ Reportado'}
+              {station.isOsm
+                ? '🗺️ OpenStreetMap'
+                : station.verification_status === 'verified'
+                  ? '✅ Verificado'
+                  : '⏳ Reportado'}
             </span>
             {Boolean(station.is_24h) && <span className="popup-verify badge-verified">24 h</span>}
           </div>
@@ -132,8 +138,14 @@ function FuelStationMarker({ station, onConfirmFuel, onUpdateFuelPrices, onNavig
               </div>
 
               <div className="popup-reliability">
-                <span>👍 {station.confirmations ?? 1} confirmaciones</span>
-                {station.last_updated_at && <span>🕒 Act.: {station.last_updated_at}</span>}
+                {station.isOsm ? (
+                  <span>📍 Ubicación en mapa · Usa Reportar → Grifo para agregar precios</span>
+                ) : (
+                  <>
+                    <span>👍 {station.confirmations ?? 1} confirmaciones</span>
+                    {station.last_updated_at && <span>🕒 Act.: {station.last_updated_at}</span>}
+                  </>
+                )}
               </div>
 
               <div className="popup-actions">
@@ -150,20 +162,24 @@ function FuelStationMarker({ station, onConfirmFuel, onUpdateFuelPrices, onNavig
                 >
                   🚗 Ir
                 </button>
-                <button
-                  type="button"
-                  className="btn-photo-popup"
-                  onClick={() => onConfirmFuel(station.id)}
-                >
-                  ✓ Confirmar
-                </button>
-                <button
-                  type="button"
-                  className="btn-photo-popup"
-                  onClick={() => setEditing(true)}
-                >
-                  💲 Precio
-                </button>
+                {!station.isOsm && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-photo-popup"
+                      onClick={() => onConfirmFuel(station.id)}
+                    >
+                      ✓ Confirmar
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-photo-popup"
+                      onClick={() => setEditing(true)}
+                    >
+                      💲 Precio
+                    </button>
+                  </>
+                )}
               </div>
             </>
           ) : (
@@ -266,10 +282,16 @@ function ParkingLotMarker({ lot, onUpdateParkingAvailability, onNavigateToPlace 
             </span>
             <span
               className={`popup-verify ${
-                lot.verification_status === 'verified' ? 'badge-verified' : 'badge-pending'
+                lot.isOsm || lot.verification_status === 'verified'
+                  ? 'badge-verified'
+                  : 'badge-pending'
               }`}
             >
-              {lot.verification_status === 'verified' ? '✅ Verificado' : '⏳ Reportado'}
+              {lot.isOsm
+                ? '🗺️ OpenStreetMap'
+                : lot.verification_status === 'verified'
+                  ? '✅ Verificado'
+                  : '⏳ Reportado'}
             </span>
           </div>
           <h4>{lot.name}</h4>
@@ -301,35 +323,41 @@ function ParkingLotMarker({ lot, onUpdateParkingAvailability, onNavigateToPlace 
             </div>
           </div>
 
-          <div className="popup-reliability">
-            <span>Actualizar disponibilidad:</span>
-            <div className="popup-actions" style={{ marginTop: 4 }}>
-              <button
-                type="button"
-                className="btn-photo-popup"
-                disabled={busy}
-                onClick={() => setAvail('available')}
-              >
-                🟢 Libre
-              </button>
-              <button
-                type="button"
-                className="btn-photo-popup"
-                disabled={busy}
-                onClick={() => setAvail('limited')}
-              >
-                🟠 Medio
-              </button>
-              <button
-                type="button"
-                className="btn-photo-popup"
-                disabled={busy}
-                onClick={() => setAvail('full')}
-              >
-                🔴 Lleno
-              </button>
+          {lot.isOsm ? (
+            <div className="popup-reliability">
+              <span>📍 Ubicación de OpenStreetMap · Usa Reportar → Estacionamiento para agregar tarifas</span>
             </div>
-          </div>
+          ) : (
+            <div className="popup-reliability">
+              <span>Actualizar disponibilidad:</span>
+              <div className="popup-actions" style={{ marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn-photo-popup"
+                  disabled={busy}
+                  onClick={() => setAvail('available')}
+                >
+                  🟢 Libre
+                </button>
+                <button
+                  type="button"
+                  className="btn-photo-popup"
+                  disabled={busy}
+                  onClick={() => setAvail('limited')}
+                >
+                  🟠 Medio
+                </button>
+                <button
+                  type="button"
+                  className="btn-photo-popup"
+                  disabled={busy}
+                  onClick={() => setAvail('full')}
+                >
+                  🔴 Lleno
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="popup-actions">
             <button

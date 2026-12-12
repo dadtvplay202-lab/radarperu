@@ -85,7 +85,7 @@ import {
   sliceRemainingPolyline,
   summarizeRouteAlerts,
 } from './services/navigation';
-import { describeSearchHint, searchPlacesPeru } from './services/geocoder';
+import { describeSearchHint, fetchNearbyOsmPlaces, searchPlacesPeru } from './services/geocoder';
 import {
   addRecentPlace,
   addVisitToTimeline,
@@ -269,6 +269,12 @@ export default function App() {
   const [reportCoords, setReportCoords] = useState(null);
   const [fuelStations, setFuelStations] = useState([]);
   const [parkingLots, setParkingLots] = useState([]);
+  const [osmFuelStations, setOsmFuelStations] = useState([]);
+  const [osmParkingLots, setOsmParkingLots] = useState([]);
+  const [loadingOsmFuel, setLoadingOsmFuel] = useState(false);
+  const [loadingOsmParking, setLoadingOsmParking] = useState(false);
+  const lastOsmFuelPosRef = useRef(null);
+  const lastOsmParkingPosRef = useRef(null);
   const [roadsideServices, setRoadsideServices] = useState([]);
   const [showFuelLayer, setShowFuelLayer] = useState(false);
   const [showParkingLayer, setShowParkingLayer] = useState(false);
@@ -890,7 +896,7 @@ export default function App() {
     return mapZoom >= 12 ? baseRadars : [];
   }, [radars, filterType, showSpeedBumps, repositionMode, route, gpsActive, userPosition, mapZoom]);
 
-  // Mostrar siempre reportes comunitarios (respetando capas de inundadas/obras); filtrar TomTom por cercanía
+  // Mostrar reportes comunitarios con la misma regla de zoom que peajes/cámaras (desaparecen al alejar < 12)
   const visibleTrafficIncidents = useMemo(() => {
     if (!showTrafficLayer || !trafficIncidents.length) return [];
 
@@ -903,36 +909,39 @@ export default function App() {
       }
       return true;
     });
+    if (!byLayers.length) return [];
+    if (repositionMode) return byLayers.filter((inc) => inc.source !== 'tomtom');
 
-    // 1. Si hay una ruta activa, mostrar todos los reportes comunitarios + TomTom sobre la ruta (<= 55 m)
+    // 1. Con ruta activa: si zoom >= 12 mostrar comunitarios + TomTom en ruta; al alejar (< 12) solo los que están sobre/cerca de la ruta
     if (route?.polyline?.length >= 2) {
-      return byLayers.filter(
-        (inc) =>
-          inc.source !== 'tomtom' ||
-          distanceToPolylineMeters(
-            { lat: Number(inc.latitude), lng: Number(inc.longitude) },
-            route.polyline
-          ) <= 55
-      );
+      return byLayers.filter((inc) => {
+        const dist = distanceToPolylineMeters(
+          { lat: Number(inc.latitude), lng: Number(inc.longitude) },
+          route.polyline
+        );
+        if (inc.source === 'tomtom') return dist <= 55;
+        return mapZoom >= 12 || dist <= 300;
+      });
     }
 
-    // 2. Si el GPS está activo, mostrar todos los reportes comunitarios + TomTom a <= 2.5 km
+    // 2. Sin ruta pero con GPS activo: si zoom >= 12 mostrar comunitarios; al alejar (< 12) solo los cercanos (<= 2.5 km)
     if (gpsActive && userPosition) {
-      return byLayers.filter(
-        (inc) =>
-          inc.source !== 'tomtom' ||
-          haversineMeters(
-            userPosition.lat,
-            userPosition.lng,
-            Number(inc.latitude),
-            Number(inc.longitude)
-          ) <= 2500
-      );
+      return byLayers.filter((inc) => {
+        const dist = haversineMeters(
+          userPosition.lat,
+          userPosition.lng,
+          Number(inc.latitude),
+          Number(inc.longitude)
+        );
+        if (inc.source === 'tomtom') return dist <= 2500;
+        return mapZoom >= 12 || dist <= 2500;
+      });
     }
 
-    // 3. Sin ruta ni GPS: mostrar siempre reportes comunitarios; TomTom solo al acercar (zoom >= 15)
+    // 3. Explorando el mapa sin ruta ni GPS: comunitarios aparecen desde zoom >= 12 (igual que peajes y cámaras); TomTom desde zoom >= 15
+    if (mapZoom < 12) return [];
     return byLayers.filter((inc) => inc.source !== 'tomtom' || mapZoom >= 15);
-  }, [showTrafficLayer, trafficIncidents, showFloodedLayer, showWorksLayer, route, gpsActive, userPosition, mapZoom]);
+  }, [showTrafficLayer, trafficIncidents, showFloodedLayer, showWorksLayer, repositionMode, route, gpsActive, userPosition, mapZoom]);
 
   // Alerta inteligente de proximidad (< 500 m) y límite de velocidad de la vía
   const nearestRadar = useMemo(
@@ -976,12 +985,12 @@ export default function App() {
       accuracy: targetPos.accuracy,
     })
       .then((info) => {
-        if (!controller.signal.aborted) {
-          setRoadSpeedInfo(info ? { ...info, lookupPosition: targetPos } : null);
-          if (info?.wayId) {
+        if (!controller.signal.aborted && info) {
+          setRoadSpeedInfo({ ...info, lookupPosition: targetPos });
+          if (typeof info.wayId === 'number') {
             fetchPublishedSpeedLimit(info.wayId, controller.signal)
               .then((publishedLimit) => {
-                if (!controller.signal.aborted) {
+                if (!controller.signal.aborted && publishedLimit) {
                   setRoadSpeedInfo({ ...info, publishedLimit, lookupPosition: targetPos });
                 }
               })
@@ -990,7 +999,7 @@ export default function App() {
         }
       })
       .catch(() => {
-        // Silencioso: si Overpass falla o se aborta, se usa el respaldo por nombre de vía
+        // Silencioso: mantener el último límite válido si falla la consulta
       });
 
   }, [gpsActive, userPosition, origin]);
@@ -998,31 +1007,53 @@ export default function App() {
   const activeSpeedLimit = useMemo(() => {
     const position = userPosition || origin;
     if (position && roadSpeedInfo) {
-      const currentWay = distanceToPolylineMeters(position, roadSpeedInfo.geometry) <= 25;
-      if (currentWay) {
-        const corrections = speedCorrections.filter((correction) => correction.wayId === roadSpeedInfo.wayId);
-        const localSchool = corrections.some((correction) => correction.school &&
-          haversineMeters(position.lat, position.lng, correction.lat, correction.lng) <= 80);
+      const hasGeom = Array.isArray(roadSpeedInfo.geometry) && roadSpeedInfo.geometry.length >= 2;
+      const distFromLookup = roadSpeedInfo.lookupPosition
+        ? haversineMeters(
+            position.lat,
+            position.lng,
+            roadSpeedInfo.lookupPosition.lat,
+            roadSpeedInfo.lookupPosition.lng
+          )
+        : 0;
+      const onCurrentWay = hasGeom
+        ? distanceToPolylineMeters(position, roadSpeedInfo.geometry) <= 35
+        : distFromLookup <= 220;
+
+      if (onCurrentWay) {
+        const corrections = speedCorrections.filter(
+          (correction) =>
+            (roadSpeedInfo.wayId != null && correction.wayId === roadSpeedInfo.wayId) ||
+            (!correction.school &&
+              haversineMeters(position.lat, position.lng, correction.lat, correction.lng) <= 120)
+        );
+        const localSchool = corrections.some(
+          (correction) =>
+            correction.school &&
+            haversineMeters(position.lat, position.lng, correction.lat, correction.lng) <= 80
+        );
         const reportedSchool = radars.some((radar) => {
           if (radar.type !== 'school_zone') return false;
           const lat = Number(radar.latitude);
           const lng = Number(radar.longitude);
-          return haversineMeters(position.lat, position.lng, lat, lng) <= 80 &&
-            distanceToPolylineMeters({ lat, lng }, roadSpeedInfo.geometry) <= 25;
+          return (
+            haversineMeters(position.lat, position.lng, lat, lng) <= 80 &&
+            (!hasGeom || distanceToPolylineMeters({ lat, lng }, roadSpeedInfo.geometry) <= 35)
+          );
         });
         if (localSchool || reportedSchool) return 30;
 
         const correction = corrections.find((item) => !item.school);
         return correction?.speedLimit ?? roadSpeedInfo.publishedLimit ?? roadSpeedInfo.speedLimit;
       }
-      const lookup = roadSpeedInfo.lookupPosition;
-      if (!roadSpeedInfo.geometry && haversineMeters(position.lat, position.lng, lookup.lat, lookup.lng) <= 45) {
-        return roadSpeedInfo.speedLimit;
-      }
     }
     const currentStepRoad = route?.steps?.[activeStepIdx]?.roadName;
     if (currentStepRoad) {
       return inferSpeedLimitFromRoad({ roadName: currentStepRoad });
+    }
+    // Mantener el último límite conocido si sigue siendo reciente en vez de caer bruscamente a 30
+    if (roadSpeedInfo?.speedLimit) {
+      return roadSpeedInfo.publishedLimit ?? roadSpeedInfo.speedLimit;
     }
     return 30;
   }, [userPosition, origin, roadSpeedInfo, speedCorrections, radars, route, activeStepIdx]);
@@ -2281,27 +2312,116 @@ export default function App() {
       .slice(0, 6);
   }, [filteredRoadsideServices, userPosition, origin]);
 
-  const nearbyFuelList = useMemo(() => {
+  // Carga automática de grifos y estacionamientos reales cercanos vía OpenStreetMap (Perú y LATAM)
+  useEffect(() => {
+    const ref = userPosition || origin;
+    if (!ref && !showFuelLayer) return;
+    const target = ref || LIMA_CENTER;
+    const prev = lastOsmFuelPosRef.current;
+    if (prev && haversineMeters(prev.lat, prev.lng, target.lat, target.lng) < 2500) return;
+
+    let cancelled = false;
+    setLoadingOsmFuel(true);
+    fetchNearbyOsmPlaces(target.lat, target.lng, 'fuel', 12000)
+      .then((items) => {
+        if (!cancelled && Array.isArray(items) && items.length > 0) {
+          lastOsmFuelPosRef.current = { lat: target.lat, lng: target.lng };
+          setOsmFuelStations(items);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingOsmFuel(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userPosition?.lat, userPosition?.lng, origin?.lat, origin?.lng, showFuelLayer]);
+
+  useEffect(() => {
+    const ref = userPosition || origin;
+    if (!ref && !showParkingLayer) return;
+    const target = ref || LIMA_CENTER;
+    const prev = lastOsmParkingPosRef.current;
+    if (prev && haversineMeters(prev.lat, prev.lng, target.lat, target.lng) < 2500) return;
+
+    let cancelled = false;
+    setLoadingOsmParking(true);
+    fetchNearbyOsmPlaces(target.lat, target.lng, 'parking', 7000)
+      .then((items) => {
+        if (!cancelled && Array.isArray(items) && items.length > 0) {
+          lastOsmParkingPosRef.current = { lat: target.lat, lng: target.lng };
+          setOsmParkingLots(items);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingOsmParking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userPosition?.lat, userPosition?.lng, origin?.lat, origin?.lng, showParkingLayer]);
+
+  const allFuelStations = useMemo(() => {
+    const merged = [...fuelStations];
+    for (const osm of osmFuelStations) {
+      const dup = merged.some(
+        (m) =>
+          haversineMeters(
+            Number(m.latitude),
+            Number(m.longitude),
+            Number(osm.latitude),
+            Number(osm.longitude)
+          ) < 80
+      );
+      if (!dup) merged.push(osm);
+    }
+    return merged;
+  }, [fuelStations, osmFuelStations]);
+
+  const allParkingLots = useMemo(() => {
+    const merged = [...parkingLots];
+    for (const osm of osmParkingLots) {
+      const dup = merged.some(
+        (m) =>
+          haversineMeters(
+            Number(m.latitude),
+            Number(m.longitude),
+            Number(osm.latitude),
+            Number(osm.longitude)
+          ) < 80
+      );
+      if (!dup) merged.push(osm);
+    }
+    return merged;
+  }, [parkingLots, osmParkingLots]);
+
+  const nearbyFuelAll = useMemo(() => {
     const ref = userPosition || origin || LIMA_CENTER;
-    return [...fuelStations]
+    const ranked = allFuelStations
       .map((st) => ({
         ...st,
         distM: haversineMeters(ref.lat, ref.lng, Number(st.latitude), Number(st.longitude)),
       }))
-      .sort((a, b) => a.distM - b.distM)
-      .slice(0, 6);
-  }, [fuelStations, userPosition, origin]);
+      .sort((a, b) => a.distM - b.distM);
+    const within25k = ranked.filter((st) => st.distM <= 25000);
+    return within25k.length > 0 ? within25k : ranked;
+  }, [allFuelStations, userPosition, origin]);
 
-  const nearbyParkingList = useMemo(() => {
+  const nearbyFuelList = useMemo(() => nearbyFuelAll.slice(0, 10), [nearbyFuelAll]);
+
+  const nearbyParkingAll = useMemo(() => {
     const ref = userPosition || origin || LIMA_CENTER;
-    return [...parkingLots]
+    const ranked = allParkingLots
       .map((lot) => ({
         ...lot,
         distM: haversineMeters(ref.lat, ref.lng, Number(lot.latitude), Number(lot.longitude)),
       }))
-      .sort((a, b) => a.distM - b.distM)
-      .slice(0, 6);
-  }, [parkingLots, userPosition, origin]);
+      .sort((a, b) => a.distM - b.distM);
+    const within25k = ranked.filter((lot) => lot.distM <= 25000);
+    return within25k.length > 0 ? within25k : ranked;
+  }, [allParkingLots, userPosition, origin]);
+
+  const nearbyParkingList = useMemo(() => nearbyParkingAll.slice(0, 10), [nearbyParkingAll]);
 
   const handleSavePlaceHere = async (placeId) => {
     const coords = userPosition || (originQuery.trim() && origin ? origin : await resolveCurrentOrigin());
@@ -3059,7 +3179,7 @@ export default function App() {
               }}
             >
               <span aria-hidden="true">⛽</span>
-              <span>Grifos ({fuelStations.length})</span>
+              <span>Grifos ({nearbyFuelAll.length})</span>
             </button>
 
             <button
@@ -3078,7 +3198,7 @@ export default function App() {
               }}
             >
               <span aria-hidden="true">🅿️</span>
-              <span>Parqueos ({parkingLots.length})</span>
+              <span>Parqueos ({nearbyParkingAll.length})</span>
             </button>
 
             <button
@@ -3132,9 +3252,11 @@ export default function App() {
           </div>
 
           {/* Listas rápidas de Grifos y Estacionamientos cercanos */}
-          {showFuelLayer && nearbyFuelList.length > 0 && (
+          {showFuelLayer && (nearbyFuelList.length > 0 || loadingOsmFuel) && (
             <div className="nearby-services-card">
-              <strong>⛽ Grifos cercanos y precios</strong>
+              <strong>
+                ⛽ Grifos cercanos{loadingOsmFuel ? ' (buscando...)' : ''}
+              </strong>
               <div className="nearby-services-list">
                 {nearbyFuelList.map((st) => (
                   <div key={`nf-${st.id}`} className="nearby-service-row">
@@ -3145,6 +3267,9 @@ export default function App() {
                         {st.price_regular ? ` • Reg. S/${Number(st.price_regular).toFixed(2)}` : ''}
                         {st.price_glp ? ` • GLP S/${Number(st.price_glp).toFixed(2)}` : ''}
                         {st.price_gnv ? ` • GNV S/${Number(st.price_gnv).toFixed(2)}` : ''}
+                        {!st.price_regular && !st.price_glp && !st.price_gnv && st.address
+                          ? ` • ${st.address}`
+                          : ''}
                       </small>
                     </div>
                     <button
@@ -3166,9 +3291,11 @@ export default function App() {
             </div>
           )}
 
-          {showParkingLayer && nearbyParkingList.length > 0 && (
+          {showParkingLayer && (nearbyParkingList.length > 0 || loadingOsmParking) && (
             <div className="nearby-services-card">
-              <strong>🅿️ Estacionamientos cercanos</strong>
+              <strong>
+                🅿️ Estacionamientos cercanos{loadingOsmParking ? ' (buscando...)' : ''}
+              </strong>
               <div className="nearby-services-list">
                 {nearbyParkingList.map((lot) => {
                   const dot =
@@ -3359,8 +3486,8 @@ export default function App() {
           showFuelLayer={showFuelLayer}
           showParkingLayer={showParkingLayer}
           showAssistanceLayer={showAssistanceLayer}
-          fuelStations={fuelStations}
-          parkingLots={parkingLots}
+          fuelStations={allFuelStations}
+          parkingLots={allParkingLots}
           roadsideServices={filteredRoadsideServices}
           onConfirmFuel={handleConfirmFuel}
           onUpdateFuelPrices={handleUpdateFuelPrices}
