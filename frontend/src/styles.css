@@ -2858,3 +2858,11 @@ body,
   font-size: 0.73rem;
   font-weight: 600;
 }
+
+/* Feedback visual al mantener presionado 3s el botón GPS para apagarlo */
+.fab.fab-holding {
+  background: rgba(185, 28, 28, 0.95);
+  border-color: #fca5a5;
+  transform: scale(0.94);
+  transition: background 0.25s ease, transform 0.15s ease;
+}

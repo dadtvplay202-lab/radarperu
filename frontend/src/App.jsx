@@ -174,6 +174,9 @@ export default function App() {
   }, []);
   const [userPosition, setUserPosition] = useState(null);
   const watchIdRef = useRef(null);
+  const gpsHoldTimerRef = useRef(null);
+  const gpsHoldFiredRef = useRef(false);
+  const [gpsHoldActive, setGpsHoldActive] = useState(false);
   const lastWarnedRadarRef = useRef(null);
   const alertDismissTimerRef = useRef(null);
   const lastWarnedTrafficRef = useRef(null);
@@ -1379,6 +1382,37 @@ export default function App() {
     setFollowGps(true);
     setRecenterGpsKey((k) => k + 1);
   };
+
+  const clearGpsHoldTimer = () => {
+    if (gpsHoldTimerRef.current !== null) {
+      clearTimeout(gpsHoldTimerRef.current);
+      gpsHoldTimerRef.current = null;
+    }
+    setGpsHoldActive(false);
+  };
+
+  const handleGpsBtnPointerDown = () => {
+    gpsHoldFiredRef.current = false;
+    if (!gpsActive) return;
+    clearGpsHoldTimer();
+    setGpsHoldActive(true);
+    gpsHoldTimerRef.current = setTimeout(() => {
+      gpsHoldTimerRef.current = null;
+      gpsHoldFiredRef.current = true;
+      setGpsHoldActive(false);
+      if (navigator.vibrate) navigator.vibrate(120);
+      toggleGps();
+      setFabMenuOpen(false);
+    }, 3000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (gpsHoldTimerRef.current !== null) {
+        clearTimeout(gpsHoldTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleStartTrip = () => {
     if (!route) return;
@@ -3002,12 +3036,25 @@ export default function App() {
             </button>
             <button
               type="button"
-              className={`fab ${gpsActive ? 'fab-active' : ''}`}
+              className={`fab ${gpsActive ? 'fab-active' : ''} ${gpsHoldActive ? 'fab-holding' : ''}`}
+              onPointerDown={handleGpsBtnPointerDown}
+              onPointerUp={clearGpsHoldTimer}
+              onPointerLeave={clearGpsHoldTimer}
+              onPointerCancel={clearGpsHoldTimer}
+              onContextMenu={(e) => e.preventDefault()}
               onClick={() => {
+                if (gpsHoldFiredRef.current) {
+                  gpsHoldFiredRef.current = false;
+                  return;
+                }
                 handleCenterGps();
                 setFabMenuOpen(false);
               }}
-              title={gpsActive ? 'Centrar en mi ubicación GPS' : 'Activar GPS'}
+              title={
+                gpsActive
+                  ? 'Toca para centrar GPS • Mantén presionado 3s para apagar GPS'
+                  : 'Activar GPS'
+              }
             >
               <LocateFixed size={22} />
             </button>
