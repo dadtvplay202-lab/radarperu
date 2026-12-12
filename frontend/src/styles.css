@@ -2996,3 +2996,100 @@ body,
   padding: 6px 10px;
   font-size: 0.82rem;
 }
+
+/* Submenú lateral izquierdo en /admin */
+.admin-layout {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.admin-sidebar {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  position: sticky;
+  top: 14px;
+}
+
+.admin-sidebar-title {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  padding: 4px 10px 6px;
+  font-weight: 700;
+}
+
+.admin-nav-btn {
+  width: 100%;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.admin-nav-btn:hover {
+  background: rgba(30, 41, 59, 0.75);
+  color: var(--text-main);
+}
+
+.admin-nav-btn.active {
+  background: rgba(37, 99, 235, 0.22);
+  border-color: var(--accent);
+  color: var(--text-main);
+}
+
+.admin-nav-btn span {
+  flex: 1;
+}
+
+.admin-nav-btn em {
+  font-style: normal;
+  font-size: 0.74rem;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-main);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.admin-content {
+  min-width: 0;
+}
+
+@media (max-width: 820px) {
+  .admin-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-sidebar {
+    position: static;
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 8px;
+  }
+
+  .admin-sidebar-title {
+    display: none;
+  }
+
+  .admin-nav-btn {
+    width: auto;
+    white-space: nowrap;
+    padding: 8px 10px;
+  }
+}

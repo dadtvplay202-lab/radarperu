@@ -276,50 +276,65 @@ export default function AdminPage() {
               </div>
             </section>
 
-            <div className="admin-tabs admin-tabs-5">
-              <button
-                type="button"
-                className={tab === 'devices' ? 'active' : ''}
-                onClick={() => setTab('devices')}
-              >
-                Dispositivos ({devices.length})
-              </button>
-              <button
-                type="button"
-                className={tab === 'users' ? 'active' : ''}
-                onClick={() => setTab('users')}
-              >
-                Gmail ({users.length})
-              </button>
-              <button
-                type="button"
-                className={tab === 'map' ? 'active' : ''}
-                onClick={() => setTab('map')}
-              >
-                <MapIcon size={14} /> Mapa ({summary.total_track_points ?? 0})
-              </button>
-              <button
-                type="button"
-                className={tab === 'voice' ? 'active' : ''}
-                onClick={() => setTab('voice')}
-              >
-                <Mic size={14} /> Audios ({voiceReports.length})
-              </button>
-              <button
-                type="button"
-                className={tab === 'ratings' ? 'active' : ''}
-                onClick={() => setTab('ratings')}
-              >
-                <Star size={14} /> {summary.avg_rating ? `${summary.avg_rating}★` : 'Estrellas'} ({summary.total_ratings ?? 0})
-              </button>
-              <button
-                type="button"
-                className={tab === 'collaborators' ? 'active' : ''}
-                onClick={() => setTab('collaborators')}
-              >
-                <Award size={14} /> Colaboradores
-              </button>
-            </div>
+            <div className="admin-layout">
+              <aside className="admin-sidebar" aria-label="Submenú del panel administrativo">
+                <div className="admin-sidebar-title">Módulos</div>
+                <button
+                  type="button"
+                  className={`admin-nav-btn ${tab === 'devices' ? 'active' : ''}`}
+                  onClick={() => setTab('devices')}
+                >
+                  <Smartphone size={16} />
+                  <span>Dispositivos</span>
+                  <em>{devices.length}</em>
+                </button>
+                <button
+                  type="button"
+                  className={`admin-nav-btn ${tab === 'users' ? 'active' : ''}`}
+                  onClick={() => setTab('users')}
+                >
+                  <Mail size={16} />
+                  <span>Gmail</span>
+                  <em>{users.length}</em>
+                </button>
+                <button
+                  type="button"
+                  className={`admin-nav-btn ${tab === 'map' ? 'active' : ''}`}
+                  onClick={() => setTab('map')}
+                >
+                  <MapIcon size={16} />
+                  <span>Mapa</span>
+                  <em>{summary.total_track_points ?? 0}</em>
+                </button>
+                <button
+                  type="button"
+                  className={`admin-nav-btn ${tab === 'voice' ? 'active' : ''}`}
+                  onClick={() => setTab('voice')}
+                >
+                  <Mic size={16} />
+                  <span>Audios</span>
+                  <em>{voiceReports.length}</em>
+                </button>
+                <button
+                  type="button"
+                  className={`admin-nav-btn ${tab === 'ratings' ? 'active' : ''}`}
+                  onClick={() => setTab('ratings')}
+                >
+                  <Star size={16} />
+                  <span>{summary.avg_rating ? `${summary.avg_rating}★` : 'Estrellas'}</span>
+                  <em>{summary.total_ratings ?? 0}</em>
+                </button>
+                <button
+                  type="button"
+                  className={`admin-nav-btn ${tab === 'collaborators' ? 'active' : ''}`}
+                  onClick={() => setTab('collaborators')}
+                >
+                  <Award size={16} />
+                  <span>Colaboradores</span>
+                </button>
+              </aside>
+
+              <section className="admin-content">
 
             {tab === 'devices' && (
               <div className="admin-page-list">
@@ -627,6 +642,8 @@ export default function AdminPage() {
                 )}
               </div>
             )}
+              </section>
+            </div>
           </div>
         )}
       </main>
