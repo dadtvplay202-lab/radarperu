@@ -724,36 +724,43 @@ export default function RadarMap({
         </Marker>
       )}
 
-      {/* Rutas alternativas (clicables para cambiar de camino) */}
+      {/* Rutas alternativas (gris punteado con halo blanco, clicables) */}
       {routeAlternatives.map((alt, idx) => {
         if (idx === selectedRouteIdx || !alt?.polyline?.length) return null;
         return (
-          <Polyline
-            key={`alt-route-${idx}`}
-            positions={alt.polyline}
-            pathOptions={{ color: '#64748b', weight: 5, opacity: 0.72 }}
-            eventHandlers={{ click: () => onSelectRoute?.(idx) }}
-          />
+          <div key={`alt-route-${idx}`}>
+            <Polyline
+              positions={alt.polyline}
+              pathOptions={{ color: '#ffffff', weight: 7, opacity: 0.75 }}
+              eventHandlers={{ click: () => onSelectRoute?.(idx) }}
+            />
+            <Polyline
+              positions={alt.polyline}
+              pathOptions={{ color: '#64748b', weight: 4, opacity: 0.88, dashArray: '8 8' }}
+              eventHandlers={{ click: () => onSelectRoute?.(idx) }}
+            />
+          </div>
         );
       })}
 
       {route?.polyline && (
         <>
-          {/* Borde oscuro para contraste de colores de tráfico */}
+          {/* Borde azul marino para máximo contraste sobre el mapa */}
           <Polyline
             positions={route.polyline}
-            pathOptions={{ color: '#0f172a', weight: 9, opacity: 0.72 }}
+            pathOptions={{ color: '#1e3a8a', weight: 10, opacity: 0.95 }}
           />
-          {/* Tramo base en verde (fluido) o azul si es caminando */}
+          {/* Ruta activa en azul eléctrico brillante (o punteado celeste si es caminando) */}
           <Polyline
             positions={route.polyline}
             pathOptions={{
-              color: route.travelMode === 'walking' ? '#2563eb' : '#22c55e',
-              weight: 6,
-              opacity: 0.95,
+              color: route.travelMode === 'walking' ? '#0ea5e9' : '#3b82f6',
+              weight: 6.5,
+              opacity: 1,
+              dashArray: route.travelMode === 'walking' ? '4 8' : undefined,
             }}
           />
-          {/* Tramos con tráfico moderado (ámbar) o intenso (rojo) según TomTom en vivo */}
+          {/* Tramos con tráfico moderado (ámbar) o intenso (rojo vivo) */}
           {(route.trafficSections || []).map((sec, idx) => {
             if (sec.level === 'light') return null;
             const segPoints = route.polyline.slice(sec.start, sec.end + 1);
@@ -763,7 +770,7 @@ export default function RadarMap({
               <Polyline
                 key={`traffic-sec-${idx}-${sec.start}`}
                 positions={segPoints}
-                pathOptions={{ color: segColor, weight: 6, opacity: 0.98 }}
+                pathOptions={{ color: segColor, weight: 6.5, opacity: 1 }}
               />
             );
           })}
