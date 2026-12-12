@@ -134,7 +134,7 @@ export default function AdminPage() {
 
   const handleApproveVoice = async (vr) => {
     const draft = getVoiceDraft(vr);
-    const trafficCats = ['congestion', 'accident', 'broken_vehicle', 'road_closed', 'construction', 'detour', 'weather'];
+    const trafficCats = ['congestion', 'accident', 'broken_vehicle', 'road_closed', 'construction', 'detour', 'weather', 'flooded_street'];
     setBusyVoiceId(vr.id);
     try {
       await approveVoiceReport(vr.id, unlockedPin, {
@@ -781,6 +781,8 @@ export default function AdminPage() {
                                 <option value="red_light_camera">🚦 Cámara de semáforo</option>
                                 <option value="police_control">🚓 Operativo policial</option>
                                 <option value="mobile_radar">📡 Radar móvil</option>
+                                <option value="speed_bump">〰️ Rompemuelles / Bache</option>
+                                <option value="flooded_street">🌊 Calle inundada</option>
                                 <option value="accident">💥 Accidente</option>
                                 <option value="road_closed">⛔ Vía cerrada / reja</option>
                                 <option value="construction">🚧 Obras en la pista</option>

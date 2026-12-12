@@ -11,6 +11,7 @@ const CONTROL_LABELS = {
   school_zone: '🚸 Zona escolar',
   hazard: '⚠️ Peligro vial',
   toll_booth: '💰 Peaje',
+  speed_bump: '〰️ Rompemuelles / Bache',
 };
 
 const TRAFFIC_ALERT_LABELS = {
@@ -21,6 +22,7 @@ const TRAFFIC_ALERT_LABELS = {
   broken_vehicle: '🔧 Vehículo averiado',
   congestion: '🚗 Congestión vehicular',
   weather: '🌧️ Clima adverso',
+  flooded_street: '🌊 Calle inundada',
 };
 
 function SwipeDismissBar({ children, onDismiss }) {

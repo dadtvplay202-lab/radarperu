@@ -556,7 +556,8 @@ export default function ReportModal({
                     <option value="accident">💥 Accidente</option>
                     <option value="broken_vehicle">🔧 Vehículo averiado</option>
                     <option value="congestion">🚗 Congestión</option>
-                    <option value="construction">🚧 Obras en las pistas</option>
+                    <option value="flooded_street">🌊 Calle inundada</option>
+                    <option value="construction">🚧 Obras / Mantenimiento</option>
                     <option value="road_closed">⛔ Calle cerrada</option>
                     <option value="detour">↪️ Desvío temporal</option>
                   </select>
@@ -601,7 +602,11 @@ export default function ReportModal({
                 <input
                   type="text"
                   required
-                  placeholder="Ej. Cámara Av. Javier Prado Oeste"
+                  placeholder={
+                    type === 'speed_bump'
+                      ? 'Ej. Rompemuelle Av. Túpac Amaru / Bache profundo'
+                      : 'Ej. Cámara Av. Javier Prado Oeste'
+                  }
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                 />
@@ -616,6 +621,7 @@ export default function ReportModal({
                     <option value="mobile_radar">Radar móvil</option>
                     <option value="police_control">Control policial</option>
                     <option value="school_zone">Zona escolar</option>
+                    <option value="speed_bump">〰️ Rompemuelles / Resalto / Bache</option>
                     <option value="hazard">Peligro / Curva / Neblina</option>
                     <option value="toll_booth">💰 Peaje</option>
                   </select>
@@ -627,8 +633,8 @@ export default function ReportModal({
                     type="number"
                     min="10"
                     max="130"
-                    value={type === 'school_zone' ? '30' : speedLimit}
-                    disabled={type === 'school_zone'}
+                    value={type === 'school_zone' ? '30' : type === 'speed_bump' ? '' : speedLimit}
+                    disabled={type === 'school_zone' || type === 'speed_bump'}
                     onChange={(e) => setSpeedLimit(e.target.value)}
                   />
                 </label>

@@ -266,6 +266,9 @@ final class RouteController
                         'start' => $startIdx,
                         'end' => $endIdx,
                         'level' => $level,
+                        'delaySeconds' => $delaySecSec,
+                        'category' => $cat !== '' ? $cat : 'JAM',
+                        'magnitude' => $mag,
                     ];
                 }
             }

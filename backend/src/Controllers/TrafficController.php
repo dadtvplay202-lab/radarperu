@@ -31,6 +31,13 @@ final class TrafficController
             if (!in_array('reports_against', $cols, true)) {
                 $this->db->exec('ALTER TABLE traffic_reports ADD COLUMN reports_against INT UNSIGNED NOT NULL DEFAULT 0 AFTER confirmations');
             }
+            $catCol = $this->db->query("SHOW COLUMNS FROM traffic_reports LIKE 'category'")->fetch();
+            $catDef = (string) ($catCol['Type'] ?? '');
+            if ($catDef !== '' && !str_contains($catDef, "'flooded_street'")) {
+                $this->db->exec(
+                    "ALTER TABLE traffic_reports MODIFY COLUMN category ENUM('congestion','accident','broken_vehicle','road_closed','construction','detour','weather','flooded_street') NOT NULL DEFAULT 'congestion'"
+                );
+            }
         } catch (\Throwable $e) {
             // Si falta permiso ALTER, las columnas deben agregarse vía schema.sql
         }
@@ -96,6 +103,7 @@ final class TrafficController
             'construction',
             'detour',
             'weather',
+            'flooded_street',
         ];
         $allowedSeverities = ['low', 'moderate', 'high', 'critical'];
 
@@ -116,7 +124,9 @@ final class TrafficController
         if ($isPremium) {
             $durationSql = in_array($category, ['road_closed', 'construction', 'detour'], true)
                 ? 'DATE_ADD(NOW(), INTERVAL 30 DAY)'
-                : 'DATE_ADD(NOW(), INTERVAL 3 HOUR)';
+                : ($category === 'flooded_street'
+                    ? 'DATE_ADD(NOW(), INTERVAL 12 HOUR)'
+                    : 'DATE_ADD(NOW(), INTERVAL 3 HOUR)');
 
             $stmt = $this->db->prepare(
                 "INSERT INTO traffic_reports (source, category, severity, latitude, longitude, road_name, delay_seconds, description, expires_at)

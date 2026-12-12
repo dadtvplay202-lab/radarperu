@@ -3524,3 +3524,61 @@ body,
   background: #16a34a;
   color: #ffffff;
 }
+
+/* Chips rápidos de Mapa Vial Perú: Rompemuelles, Calles inundadas, Obras y cierres */
+.vial-quick-chips {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.vial-chip {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: 9px;
+  padding: 6px 5px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vial-chip:hover {
+  border-color: var(--accent);
+  color: var(--text-main);
+}
+
+.vial-chip.active {
+  background: rgba(37, 99, 235, 0.22);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+/* Ajuste estricto de filas dentro del modal para que ningún select se salga */
+.modal-card {
+  overflow-x: hidden;
+}
+
+.modal-form .form-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.modal-form .form-row > label {
+  min-width: 0;
+}
+
+.modal-form input,
+.modal-form select,
+.modal-form textarea {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}

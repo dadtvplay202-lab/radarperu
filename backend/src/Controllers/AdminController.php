@@ -699,14 +699,16 @@ final class AdminController
             ? (int) $body['speed_limit_kmh']
             : ($vr['suggested_speed_limit'] !== null ? (int) $vr['suggested_speed_limit'] : null);
 
-        $radarTypes = ['speed_camera', 'mobile_radar', 'red_light_camera', 'police_control', 'school_zone', 'hazard', 'toll_booth'];
-        $trafficCats = ['congestion', 'accident', 'broken_vehicle', 'road_closed', 'construction', 'detour', 'weather'];
+        $radarTypes = ['speed_camera', 'mobile_radar', 'red_light_camera', 'police_control', 'school_zone', 'hazard', 'toll_booth', 'speed_bump'];
+        $trafficCats = ['congestion', 'accident', 'broken_vehicle', 'road_closed', 'construction', 'detour', 'weather', 'flooded_street'];
 
         if ($target === 'traffic' || in_array($type, $trafficCats, true)) {
             $category = in_array($type, $trafficCats, true) ? $type : 'accident';
             $durationSql = in_array($category, ['road_closed', 'construction', 'detour'], true)
                 ? 'DATE_ADD(NOW(), INTERVAL 30 DAY)'
-                : 'DATE_ADD(NOW(), INTERVAL 3 HOUR)';
+                : ($category === 'flooded_street'
+                    ? 'DATE_ADD(NOW(), INTERVAL 12 HOUR)'
+                    : 'DATE_ADD(NOW(), INTERVAL 3 HOUR)');
             $ins = $this->db->prepare(
                 "INSERT INTO traffic_reports (source, category, severity, latitude, longitude, road_name, delay_seconds, description, expires_at)
                  VALUES (\"community\", :cat, \"high\", :lat, :lng, :road, 600, :desc, {$durationSql})"
@@ -724,6 +726,7 @@ final class AdminController
                 'police_control' => 'Operativo policial (reporte de voz)',
                 'red_light_camera' => 'Cámara de semáforo (reporte de voz)',
                 'mobile_radar' => 'Radar móvil (reporte de voz)',
+                'speed_bump' => 'Rompemuelles / Bache (reporte de voz)',
                 default => 'Cámara de velocidad (reporte de voz)',
             };
             $ins = $this->db->prepare(

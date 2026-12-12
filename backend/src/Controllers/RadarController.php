@@ -21,10 +21,27 @@ final class RadarController
         'school_zone',
         'hazard',
         'toll_booth',
+        'speed_bump',
     ];
 
     public function __construct(private PDO $db)
     {
+        $this->ensureExtendedTypes();
+    }
+
+    private function ensureExtendedTypes(): void
+    {
+        try {
+            $col = $this->db->query("SHOW COLUMNS FROM radars LIKE 'type'")->fetch();
+            $enumDef = (string) ($col['Type'] ?? '');
+            if ($enumDef !== '' && !str_contains($enumDef, "'speed_bump'")) {
+                $this->db->exec(
+                    "ALTER TABLE radars MODIFY COLUMN type ENUM('speed_camera','mobile_radar','red_light_camera','police_control','school_zone','hazard','toll_booth','speed_bump') NOT NULL DEFAULT 'speed_camera'"
+                );
+            }
+        } catch (\Throwable $e) {
+            // Si falta permiso ALTER, importar database/mapa_vial_peru.sql
+        }
     }
 
     public function index(): void

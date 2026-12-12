@@ -290,6 +290,7 @@ export async function fetchDrivingRoute(origin, destination, options = {}) {
           (inc) =>
             inc.category === 'road_closed' ||
             inc.category === 'detour' ||
+            (inc.category === 'flooded_street' && inc.severity === 'critical') ||
             (inc.category === 'construction' &&
               (inc.severity === 'high' || inc.severity === 'critical'))
         );

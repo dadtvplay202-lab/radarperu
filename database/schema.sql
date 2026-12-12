@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS radars (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   title VARCHAR(140) NOT NULL,
-  type ENUM('speed_camera', 'mobile_radar', 'red_light_camera', 'police_control', 'school_zone', 'hazard', 'toll_booth') NOT NULL DEFAULT 'speed_camera',
+  type ENUM('speed_camera', 'mobile_radar', 'red_light_camera', 'police_control', 'school_zone', 'hazard', 'toll_booth', 'speed_bump') NOT NULL DEFAULT 'speed_camera',
   latitude DECIMAL(10, 7) NOT NULL,
   longitude DECIMAL(10, 7) NOT NULL,
   speed_limit_kmh SMALLINT UNSIGNED NULL COMMENT 'Límite máximo permitido en km/h',
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS traffic_reports (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   source ENUM('community', 'tomtom') NOT NULL DEFAULT 'community',
   external_id VARCHAR(120) NULL COMMENT 'ID de incidente TomTom cuando se integre',
-  category ENUM('congestion', 'accident', 'broken_vehicle', 'road_closed', 'construction', 'detour', 'weather') NOT NULL DEFAULT 'congestion',
+  category ENUM('congestion', 'accident', 'broken_vehicle', 'road_closed', 'construction', 'detour', 'weather', 'flooded_street') NOT NULL DEFAULT 'congestion',
   severity ENUM('low', 'moderate', 'high', 'critical') NOT NULL DEFAULT 'moderate',
   latitude DECIMAL(10, 7) NOT NULL,
   longitude DECIMAL(10, 7) NOT NULL,

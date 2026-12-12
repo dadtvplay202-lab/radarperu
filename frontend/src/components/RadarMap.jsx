@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Circle,
   MapContainer,
@@ -11,7 +11,7 @@ import {
 } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet-rotate';
-import { formatDuration } from '../services/navigation';
+import { computePolylineLengthMeters, formatDistance, formatDuration } from '../services/navigation';
 import { getTomTomTrafficConfig } from '../services/trafficTomTom';
 import PlacesMapLayers from './PlacesMapLayers';
 
@@ -23,6 +23,7 @@ const RADAR_META = {
   school_zone: { label: 'Zona escolar', color: '#eab308', badge: '🚸' },
   hazard: { label: 'Peligro vial', color: '#a855f7', badge: '⚠️' },
   toll_booth: { label: 'Peaje', color: '#0d9488', badge: '💰' },
+  speed_bump: { label: 'Rompemuelles / Bache', color: '#d97706', badge: '〰️' },
 };
 
 function TollRates({ description }) {
@@ -235,6 +236,7 @@ const TRAFFIC_META = {
   road_closed: { label: 'Calle cerrada', color: '#991b1b', badge: '⛔' },
   detour: { label: 'Desvío temporal', color: '#7c3aed', badge: '↪️' },
   weather: { label: 'Clima adverso', color: '#0284c7', badge: '🌧️' },
+  flooded_street: { label: 'Calle inundada', color: '#0369a1', badge: '🌊' },
 };
 
 function createRouteLabelIcon(durationMin, distanceKm, isSelected, travelMode = 'driving') {
@@ -550,6 +552,26 @@ function MapController({
   return null;
 }
 
+function OrderedPolyline({ order, orderKey, children, ...props }) {
+  const polyRef = useRef(null);
+
+  useEffect(() => {
+    const layer = polyRef.current;
+    if (!layer) return;
+    if (order === 'front' && typeof layer.bringToFront === 'function') {
+      layer.bringToFront();
+    } else if (order === 'back' && typeof layer.bringToBack === 'function') {
+      layer.bringToBack();
+    }
+  }, [order, orderKey, props.positions]);
+
+  return (
+    <Polyline ref={polyRef} {...props}>
+      {children}
+    </Polyline>
+  );
+}
+
 function MapClickHandler({ onMapClick }) {
   useMapEvents({
     click(e) {
@@ -736,34 +758,41 @@ export default function RadarMap({
         </Marker>
       )}
 
-      {/* Rutas alternativas (gris punteado con halo blanco, clicables) */}
+      {/* Rutas alternativas (siempre debajo de la ruta activa dentro de overlayPane, y debajo de todos los iconos) */}
       {routeAlternatives.map((alt, idx) => {
         if (idx === selectedRouteIdx || !alt?.polyline?.length) return null;
         return (
-          <div key={`alt-route-${idx}`}>
-            <Polyline
+          <Fragment key={`alt-route-${idx}`}>
+            <OrderedPolyline
+              order="back"
+              orderKey={`${selectedRouteIdx}-${route?.distanceKm || 0}`}
               positions={alt.polyline}
               pathOptions={{ color: '#ffffff', weight: 7, opacity: 0.75 }}
               eventHandlers={{ click: () => onSelectRoute?.(idx) }}
             />
-            <Polyline
+            <OrderedPolyline
+              order="back"
+              orderKey={`${selectedRouteIdx}-${route?.distanceKm || 0}`}
               positions={alt.polyline}
               pathOptions={{ color: '#64748b', weight: 4, opacity: 0.88, dashArray: '8 8' }}
               eventHandlers={{ click: () => onSelectRoute?.(idx) }}
             />
-          </div>
+          </Fragment>
         );
       })}
 
+      {/* Ruta activa (encima de las rutas grises, pero debajo de todos los iconos de peajes/cámaras/etc.) */}
       {route?.polyline && (
         <>
-          {/* Borde azul marino para máximo contraste sobre el mapa */}
-          <Polyline
+          <OrderedPolyline
+            order="front"
+            orderKey={`outline-${selectedRouteIdx}-${routeAlternatives.length}`}
             positions={route.polyline}
             pathOptions={{ color: '#1e3a8a', weight: 10, opacity: 0.95 }}
           />
-          {/* Ruta activa en azul eléctrico brillante (o punteado celeste si es caminando) */}
-          <Polyline
+          <OrderedPolyline
+            order="front"
+            orderKey={`main-${selectedRouteIdx}-${routeAlternatives.length}`}
             positions={route.polyline}
             pathOptions={{
               color: route.travelMode === 'walking' ? '#0ea5e9' : '#3b82f6',
@@ -772,18 +801,54 @@ export default function RadarMap({
               dashArray: route.travelMode === 'walking' ? '4 8' : undefined,
             }}
           />
-          {/* Tramos con tráfico moderado (ámbar) o intenso (rojo vivo) */}
           {(route.trafficSections || []).map((sec, idx) => {
             if (sec.level === 'light') return null;
             const segPoints = route.polyline.slice(sec.start, sec.end + 1);
             if (segPoints.length < 2) return null;
-            const segColor = sec.level === 'heavy' ? '#ef4444' : '#f59e0b';
+            const isHeavy = sec.level === 'heavy';
+            const segColor = isHeavy ? '#ef4444' : '#f59e0b';
+            const segMeters = computePolylineLengthMeters(segPoints);
+            const delaySec = Number(sec.delaySeconds || 0);
+            const delayText =
+              delaySec >= 60
+                ? `+${Math.round(delaySec / 60)} min de retraso aprox.`
+                : delaySec > 0
+                  ? `+${delaySec} s de retraso aprox.`
+                  : isHeavy
+                    ? 'Velocidad muy reducida en este tramo'
+                    : 'Tránsito lento en este tramo';
+            const catLabels = {
+              JAM: 'Congestión vehicular',
+              ROAD_WORK: 'Obras en la vía',
+              ROAD_CLOSURE: 'Cierre de vía',
+              ACCIDENT: 'Accidente reportado',
+              LANE_CLOSURE: 'Carril cerrado',
+              DANGEROUS_CONDITIONS: 'Condiciones peligrosas',
+              WEATHER: 'Clima adverso',
+            };
+            const causeLabel = catLabels[sec.category] || 'Congestión vehicular';
             return (
-              <Polyline
+              <OrderedPolyline
                 key={`traffic-sec-${idx}-${sec.start}`}
+                order="front"
+                orderKey={`sec-${selectedRouteIdx}-${routeAlternatives.length}-${idx}`}
                 positions={segPoints}
-                pathOptions={{ color: segColor, weight: 6.5, opacity: 1 }}
-              />
+                pathOptions={{ color: segColor, weight: 7.5, opacity: 1 }}
+              >
+                <Popup>
+                  <div className="radar-popup">
+                    <span className="popup-tag" style={{ background: segColor }}>
+                      {isHeavy ? '🔴 Tráfico intenso' : '🟠 Tráfico moderado'}
+                    </span>
+                    <h4>{causeLabel}</h4>
+                    <p className="popup-desc">
+                      Tramo afectado: <strong>{formatDistance(segMeters)}</strong>
+                      <br />
+                      {delayText}
+                    </p>
+                  </div>
+                </Popup>
+              </OrderedPolyline>
             );
           })}
         </>

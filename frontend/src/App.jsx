@@ -159,6 +159,9 @@ export default function App() {
   const [offlineMode, setOfflineMode] = useState(false);
 
   const [filterType, setFilterType] = useState('all');
+  const [showSpeedBumps, setShowSpeedBumps] = useState(true);
+  const [showFloodedLayer, setShowFloodedLayer] = useState(true);
+  const [showWorksLayer, setShowWorksLayer] = useState(true);
   const [showTrafficLayer, setShowTrafficLayer] = useState(true);
   const [voiceAlerts, setVoiceAlerts] = useState(true);
 
@@ -308,7 +311,7 @@ export default function App() {
 
   const loadData = useCallback(async () => {
     const [radarRes, incidents, tStatus] = await Promise.all([
-      fetchRadars({ type: filterType }),
+      fetchRadars({ type: 'all' }),
       fetchTrafficIncidents(),
       fetchTrafficStatus(),
     ]);
@@ -316,7 +319,7 @@ export default function App() {
     setOfflineMode(radarRes.offlineFallback);
     setTrafficIncidents(incidents);
     setTrafficStatus(tStatus);
-  }, [filterType]);
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -602,7 +605,9 @@ export default function App() {
       .replace(/[\u0300-\u036f]/g, '');
 
     let suggestedType = 'speed_camera';
-    if (/(policia|operativo|patrull|control)/.test(norm)) suggestedType = 'police_control';
+    if (/(rompemuelle|rompe muelle|resalto|bache|hueco|desnivel|giba)/.test(norm)) suggestedType = 'speed_bump';
+    else if (/(inundad|inundacion|aniego|anegad|agua acumulada|charco)/.test(norm)) suggestedType = 'flooded_street';
+    else if (/(policia|operativo|patrull|control)/.test(norm)) suggestedType = 'police_control';
     else if (/(accidente|choque|colision|volcadura)/.test(norm)) suggestedType = 'accident';
     else if (/(cerrad|reja|bloquead|trancad)/.test(norm)) suggestedType = 'road_closed';
     else if (/(obra|construccion|reparacion|zanja)/.test(norm)) suggestedType = 'construction';
@@ -839,16 +844,23 @@ export default function App() {
   }, [showToast]);
 
   // Mostrar cámaras/peajes progresivamente al ampliar el mapa o cuando la ruta pasa por ahí
+  // El filtro visual (filterType) y la capa de rompemuelles solo afectan los pines visibles, NO el conteo de la ruta.
   const visibleRadars = useMemo(() => {
     if (!radars.length) return [];
-    if (repositionMode) return radars;
+    const baseRadars = radars.filter((radar) => {
+      if (radar.type === 'speed_bump' && !showSpeedBumps) return false;
+      if (filterType !== 'all' && radar.type !== filterType) return false;
+      return true;
+    });
+    if (!baseRadars.length) return [];
+    if (repositionMode) return baseRadars;
 
     // 1. Con ruta activa: siempre mostrar los que están sobre/cerca de la ruta (<= 300 m)
     //    y si el usuario amplía a nivel de calle (zoom >= 14), mostrar también los cercanos en vista.
     if (route?.polyline?.length) {
-      if (mapZoom >= 14) return radars;
+      if (mapZoom >= 14) return baseRadars;
       const sampleStep = Math.max(1, Math.floor(route.polyline.length / 100));
-      return radars.filter((radar) => {
+      return baseRadars.filter((radar) => {
         const lat = Number(radar.latitude);
         const lng = Number(radar.longitude);
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
@@ -862,8 +874,8 @@ export default function App() {
 
     // 2. Sin ruta pero con GPS activo: mostrar los cercanos al vehículo (<= 2.5 km) o si zoom >= 13
     if (gpsActive && userPosition) {
-      if (mapZoom >= 13) return radars;
-      return radars.filter(
+      if (mapZoom >= 13) return baseRadars;
+      return baseRadars.filter(
         (radar) =>
           haversineMeters(
             userPosition.lat,
@@ -875,16 +887,26 @@ export default function App() {
     }
 
     // 3. Explorando el mapa sin ruta ni GPS: aparecen al ampliar (zoom >= 12)
-    return mapZoom >= 12 ? radars : [];
-  }, [radars, repositionMode, route, gpsActive, userPosition, mapZoom]);
+    return mapZoom >= 12 ? baseRadars : [];
+  }, [radars, filterType, showSpeedBumps, repositionMode, route, gpsActive, userPosition, mapZoom]);
 
-  // Mostrar siempre reportes comunitarios; filtrar incidentes TomTom por ruta, GPS o zoom
+  // Mostrar siempre reportes comunitarios (respetando capas de inundadas/obras); filtrar TomTom por cercanía
   const visibleTrafficIncidents = useMemo(() => {
     if (!showTrafficLayer || !trafficIncidents.length) return [];
 
+    const byLayers = trafficIncidents.filter((inc) => {
+      if (!showFloodedLayer && (inc.category === 'flooded_street' || inc.category === 'weather')) {
+        return false;
+      }
+      if (!showWorksLayer && ['road_closed', 'construction', 'detour'].includes(inc.category)) {
+        return false;
+      }
+      return true;
+    });
+
     // 1. Si hay una ruta activa, mostrar todos los reportes comunitarios + TomTom sobre la ruta (<= 55 m)
     if (route?.polyline?.length >= 2) {
-      return trafficIncidents.filter(
+      return byLayers.filter(
         (inc) =>
           inc.source !== 'tomtom' ||
           distanceToPolylineMeters(
@@ -896,7 +918,7 @@ export default function App() {
 
     // 2. Si el GPS está activo, mostrar todos los reportes comunitarios + TomTom a <= 2.5 km
     if (gpsActive && userPosition) {
-      return trafficIncidents.filter(
+      return byLayers.filter(
         (inc) =>
           inc.source !== 'tomtom' ||
           haversineMeters(
@@ -909,8 +931,8 @@ export default function App() {
     }
 
     // 3. Sin ruta ni GPS: mostrar siempre reportes comunitarios; TomTom solo al acercar (zoom >= 15)
-    return trafficIncidents.filter((inc) => inc.source !== 'tomtom' || mapZoom >= 15);
-  }, [showTrafficLayer, trafficIncidents, route, gpsActive, userPosition, mapZoom]);
+    return byLayers.filter((inc) => inc.source !== 'tomtom' || mapZoom >= 15);
+  }, [showTrafficLayer, trafficIncidents, showFloodedLayer, showWorksLayer, route, gpsActive, userPosition, mapZoom]);
 
   // Alerta inteligente de proximidad (< 500 m) y límite de velocidad de la vía
   const nearestRadar = useMemo(
@@ -1069,7 +1091,9 @@ export default function App() {
             ? 'Control policial'
             : upcomingRadar.type === 'toll_booth'
               ? 'Peaje adelante'
-              : 'Radar de velocidad';
+              : upcomingRadar.type === 'speed_bump'
+                ? 'Rompemuelles o bache adelante'
+                : 'Radar de velocidad';
       const limitText = upcomingRadar.speed_limit_kmh
         ? ` Límite ${upcomingRadar.speed_limit_kmh} kilómetros por hora.`
         : '';
@@ -1126,6 +1150,7 @@ export default function App() {
         broken_vehicle: 'Vehículo averiado',
         congestion: 'Congestión vehicular',
         weather: 'Clima adverso',
+        flooded_street: 'Calle inundada',
       };
       const label = catNames[upcomingTraffic.category] || 'Alerta de tráfico';
       speakSpanish(
@@ -2940,9 +2965,49 @@ export default function App() {
               <option value="mobile_radar">Radares móviles</option>
               <option value="police_control">Controles policiales</option>
               <option value="school_zone">Zonas escolares</option>
+              <option value="speed_bump">〰️ Rompemuelles y baches</option>
               <option value="hazard">Peligros en vía</option>
               <option value="toll_booth">Peajes</option>
             </select>
+
+            <div className="vial-quick-chips" role="group" aria-label="Capas viales Perú">
+              <button
+                type="button"
+                className={`vial-chip ${showSpeedBumps ? 'active' : ''}`}
+                onClick={() => setShowSpeedBumps((v) => !v)}
+                title="Mostrar u ocultar rompemuelles, resaltos y baches (sin ocultar cámaras ni peajes)"
+              >
+                〰️ Rompemuelles
+              </button>
+              <button
+                type="button"
+                className={`vial-chip ${showFloodedLayer ? 'active' : ''}`}
+                onClick={() => {
+                  setShowFloodedLayer((v) => {
+                    const next = !v;
+                    if (next) setShowTrafficLayer(true);
+                    return next;
+                  });
+                }}
+                title="Mostrar u ocultar alertas de calles inundadas"
+              >
+                🌊 Inundadas
+              </button>
+              <button
+                type="button"
+                className={`vial-chip ${showWorksLayer ? 'active' : ''}`}
+                onClick={() => {
+                  setShowWorksLayer((v) => {
+                    const next = !v;
+                    if (next) setShowTrafficLayer(true);
+                    return next;
+                  });
+                }}
+                title="Mostrar u ocultar obras, desvíos y cierres viales"
+              >
+                🚧 Obras y cierres
+              </button>
+            </div>
           </div>
 
           {/* Acciones rápidas */}
@@ -3064,24 +3129,6 @@ export default function App() {
                 <span>{repositionMode ? 'Finalizar reubicación' : 'Mover radares'}</span>
               </button>
             )}
-
-            <button
-              type="button"
-              className={`action-btn ${drivingMode ? 'active' : ''}`}
-              onClick={() => {
-                drivingDismissedRef.current = false;
-                setDrivingMode(true);
-                setVoiceAlerts(true);
-                setFollowGps(true);
-                setAutoRotateGps(true);
-                setMenuOpen(false);
-                setMobileSheetOpen(false);
-                showToast('Modo Conducción activado');
-              }}
-            >
-              <Navigation size={18} />
-              <span>Modo conducir</span>
-            </button>
           </div>
 
           {/* Listas rápidas de Grifos y Estacionamientos cercanos */}

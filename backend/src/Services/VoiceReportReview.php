@@ -200,9 +200,15 @@ final class VoiceReportReview
             ],
             [
                 'target' => 'traffic',
+                'type' => 'flooded_street',
+                'label' => 'Calle inundada',
+                'pattern' => 'calle inundada|pista inundada|via inundada|avenida inundada|inundacion|inundada|inundado|inundadas|inundados|agua acumulada|acumulacion de agua|charco grande|anegada|anegado|aniego',
+            ],
+            [
+                'target' => 'traffic',
                 'type' => 'weather',
                 'label' => 'Clima adverso',
-                'pattern' => 'clima adverso|lluvia fuerte|lluvia|lloviendo|neblina|huaico|huayco|inundacion|inundado|granizo|tormenta',
+                'pattern' => 'clima adverso|lluvia fuerte|lluvia|lloviendo|neblina|huaico|huayco|granizo|tormenta',
             ],
             // Radares y puntos de control (radars)
             [
@@ -237,9 +243,15 @@ final class VoiceReportReview
             ],
             [
                 'target' => 'radar',
+                'type' => 'speed_bump',
+                'label' => 'Rompemuelles / Bache',
+                'pattern' => 'rompemuelles|rompemuelle|rompe muelles|rompe muelle|resaltos|resalto|baches|bache|huecos|hueco|desniveles|desnivel|gibas|giba',
+            ],
+            [
+                'target' => 'radar',
                 'type' => 'hazard',
                 'label' => 'Peligro vial',
-                'pattern' => 'peligro vial|peligro|hueco|huecos|bache|baches|derrumbe|piedras en la pista|piedras|obstaculo|animal en la via|aceite en la pista|rompemuelle|rompe muelle',
+                'pattern' => 'peligro vial|peligro|derrumbe|piedras en la pista|piedras|obstaculo|animal en la via|aceite en la pista',
             ],
             [
                 'target' => 'radar',
