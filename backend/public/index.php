@@ -10,6 +10,7 @@ require_once __DIR__ . '/../src/Services/Traffic/CommunityTrafficProvider.php';
 require_once __DIR__ . '/../src/Services/Traffic/TomTomTrafficProvider.php';
 require_once __DIR__ . '/../src/Services/Traffic/TrafficServiceFactory.php';
 require_once __DIR__ . '/../src/Services/VoiceReportReview.php';
+require_once __DIR__ . '/../src/Services/FuelPriceSyncService.php';
 require_once __DIR__ . '/../src/Controllers/RadarController.php';
 require_once __DIR__ . '/../src/Controllers/TrafficController.php';
 require_once __DIR__ . '/../src/Controllers/RouteController.php';
@@ -199,6 +200,12 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $placesController->storeAssistance();
 } elseif (preg_match('#^/api/places/assistance/(\d+)/confirm$#', $uriPath, $matches) === 1 && $method === 'POST') {
     $placesController->confirmAssistance((int) $matches[1]);
+} elseif (preg_match('#^/api/places/(fuel|parking|assistance)/(\d+)/location$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $placesController->updateLocation($matches[1], (int) $matches[2]);
+} elseif (preg_match('#^/api/places/(fuel|parking|assistance)/(\d+)/delete$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $placesController->deletePlace($matches[1], (int) $matches[2]);
+} elseif ($uriPath === '/api/admin/fuel/sync-prices' && $method === 'POST') {
+    $placesController->syncFuelPrices();
 } else {
     Http::error('Ruta no encontrada.', 404, ['path' => $uriPath, 'method' => $method]);
 }

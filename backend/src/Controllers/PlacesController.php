@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace RadarPeru\Controllers;
 
 use PDO;
+use RadarPeru\Config\Env;
 use RadarPeru\Helpers\Http;
+use RadarPeru\Services\FuelPriceSyncService;
 
 /**
  * Mapa de Grifos y Precios + Estacionamientos cercanos en Perú.
@@ -74,6 +76,10 @@ final class PlacesController
             if ($fuelCount === 0) {
                 $this->seedFuelStations();
             }
+            $this->ensureHuauraFuelStations();
+            $this->ensureHuachoFuelStations();
+            $this->ensureLimaFuelStations();
+            $this->ensurePeruFuelStations();
 
             $parkingCount = (int) $this->db->query('SELECT COUNT(*) FROM parking_lots')->fetchColumn();
             if ($parkingCount === 0) {
@@ -137,6 +143,205 @@ final class PlacesController
         }
     }
 
+    private function ensureHuauraFuelStations(): void
+    {
+        try {
+            // Eliminar duplicados exactos si ocurrieron por llamadas concurrentes
+            $this->db->exec(
+                'DELETE t1 FROM fuel_stations t1
+                 INNER JOIN fuel_stations t2
+                   ON t1.name = t2.name
+                  AND t1.latitude = t2.latitude
+                  AND t1.longitude = t2.longitude
+                  AND t1.id > t2.id'
+            );
+
+            $total = (int) $this->db->query('SELECT COUNT(*) FROM fuel_stations')->fetchColumn();
+            if ($total > 8) {
+                return;
+            }
+            $check = $this->db->query(
+                'SELECT id FROM fuel_stations WHERE latitude BETWEEN -11.12 AND -11.02 LIMIT 1'
+            )->fetch();
+            if ($check) {
+                return;
+            }
+            $lock = (int) $this->db->query("SELECT GET_LOCK('radarperu_seed_huaura_fuel', 0)")->fetchColumn();
+            if ($lock !== 1) {
+                return;
+            }
+            try {
+                $rows = [
+                    ['Grifos Obispo - Huaura', 'Otro', -11.06609, -77.59359, 'Av. San Francisco Mz. D, Urb. La Villa, Huaura', 'Lima', 15.10, 16.80, 15.25, 6.95, null, 1],
+                    ['Grifo Óvalo Huaura / San Francisco', 'Primax', -11.06501, -77.58817, 'Cruce Av. San Francisco y Panamericana Norte, Huaura', 'Lima', 15.35, 17.05, 15.49, 7.10, 1.75, 1],
+                    ['Estación de Servicio Merly - Km 154', 'Petroperú', -11.05580, -77.60260, 'Antigua Panamericana Norte Km 154, Chacaca, Huaura', 'Lima', 15.05, 16.75, 15.20, 6.90, null, 1],
+                    ['Grifo Huaura Centro - Av. San Martín', 'Repsol', -11.07020, -77.59930, 'Av. San Martín / Puente Viejo, Huaura', 'Lima', 15.29, 16.95, 15.40, 7.05, null, 1],
+                    ['Grifo Puente Huaura - Panamericana Norte', 'Pecsa', -11.07154, -77.58472, 'Carretera Panamericana Norte altura Puente Huaura', 'Lima', 15.25, 16.90, 15.39, 7.00, 1.72, 1],
+                    ['Grifo Desagravio / Acaray - Carretera Sayán', 'Otro', -11.05895, -77.56263, 'Carretera Huaura - Sayán, Sector Desagravio / Acaray', 'Lima', 15.19, 16.85, 15.30, 6.99, null, 0],
+                    ['Grifo Sagitario - Panamericana Km 150', 'Otro', -11.08480, -77.59740, 'Antigua Panamericana Norte Km 150, Huaura / Santa María', 'Lima', 15.15, 16.80, 15.29, 6.95, 1.70, 1],
+                    ['Grifo Diesel Max - Cruz Blanca', 'Otro', -11.09420, -77.59510, 'Av. Cruz Blanca N° 996, Antigua Panamericana Km 151, Santa María', 'Lima', 15.09, 16.79, 15.22, 6.92, 1.69, 1],
+                ];
+                $stmt = $this->db->prepare(
+                    'INSERT INTO fuel_stations
+                        (name, brand, latitude, longitude, address, department,
+                         price_regular, price_premium, price_diesel, price_glp, price_gnv,
+                         is_24h, verification_status, confirmations, last_updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "verified", 3, NOW())'
+                );
+                foreach ($rows as $r) {
+                    $stmt->execute($r);
+                }
+            } finally {
+                $this->db->query("SELECT RELEASE_LOCK('radarperu_seed_huaura_fuel')");
+            }
+        } catch (\Throwable $e) {
+            // Silencioso si falta permiso
+        }
+    }
+
+    private function ensureHuachoFuelStations(): void
+    {
+        try {
+            $check = $this->db->query(
+                'SELECT id FROM fuel_stations WHERE latitude BETWEEN -11.130 AND -11.098 LIMIT 1'
+            )->fetch();
+            if ($check) {
+                return;
+            }
+            $lock = (int) $this->db->query("SELECT GET_LOCK('radarperu_seed_huacho_fuel', 0)")->fetchColumn();
+            if ($lock !== 1) {
+                return;
+            }
+            try {
+                // Re-verificar dentro del lock para evitar duplicados concurrentes
+                $check2 = $this->db->query(
+                    'SELECT id FROM fuel_stations WHERE latitude BETWEEN -11.130 AND -11.098 LIMIT 1'
+                )->fetch();
+                if ($check2) {
+                    return;
+                }
+                $rows = [
+                    ['Pecsa – Calle Domingo Coloma', 'Pecsa', -11.10645, -77.60599, 'Calle Domingo Coloma, Huacho', 'Lima', 14.89, 16.49, 14.95, 6.89, null, 1],
+                    ['Pecsa – Av. San Martín', 'Pecsa', -11.10551, -77.60561, 'Av. San Martín, Huacho', 'Lima', 14.95, 16.59, 14.99, 6.95, null, 1],
+                    ['Puma – Av. Francisco Vidal', 'Otro', -11.11040, -77.60586, 'Av. Francisco Vidal, Huacho', 'Lima', 14.69, 16.19, 14.79, 6.79, null, 1],
+                    ['Grifo Zucchetti – Av. Echenique', 'Otro', -11.11411, -77.61013, 'Av. Echenique, Huacho', 'Lima', 14.59, 16.09, 14.69, 6.75, null, 1],
+                    ['Primax – Av. Túpac Amaru', 'Primax', -11.10766, -77.59683, 'Av. Túpac Amaru, Huacho', 'Lima', 15.19, 16.89, 15.29, 7.05, null, 1],
+                    ['Repsol – Panamericana Norte Huacho', 'Repsol', -11.10787, -77.59517, 'Panamericana Norte, Huacho', 'Lima', 15.15, 16.79, 15.25, 6.99, null, 1],
+                    ['Pecsa – Panamericana Norte Huacho', 'Pecsa', -11.11120, -77.59474, 'Panamericana Norte, Huacho', 'Lima', 14.99, 16.65, 15.10, 6.95, null, 1],
+                    ['Primax – Panamericana Norte Sur', 'Primax', -11.11337, -77.59456, 'Panamericana Norte, Óvalo Huacho', 'Lima', 15.25, 16.95, 15.35, 7.09, null, 1],
+                    ['Primax – Cruz Blanca Panamericana', 'Primax', -11.11318, -77.59307, 'Carretera Panamericana Norte, Cruz Blanca, Huacho', 'Lima', 15.20, 16.89, 15.29, 7.05, null, 1],
+                    ['Grifo Hualmay – Jr. Pedro Reyes', 'Otro', -11.10229, -77.61671, 'Jr. Pedro Reyes, Hualmay, Huacho', 'Lima', 14.49, 15.99, 14.59, 6.69, null, 0],
+                ];
+                $stmt = $this->db->prepare(
+                    'INSERT INTO fuel_stations
+                        (name, brand, latitude, longitude, address, department,
+                         price_regular, price_premium, price_diesel, price_glp, price_gnv,
+                         is_24h, verification_status, confirmations, last_updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "verified", 3, NOW())'
+                );
+                foreach ($rows as $r) {
+                    $stmt->execute($r);
+                }
+            } finally {
+                $this->db->query("SELECT RELEASE_LOCK('radarperu_seed_huacho_fuel')");
+            }
+        } catch (\Throwable $e) {
+            // Silencioso si falta permiso
+        }
+    }
+
+    private function ensureLimaFuelStations(): void
+    {
+        try {
+            $limaCount = (int) $this->db->query(
+                'SELECT COUNT(*) FROM fuel_stations WHERE latitude BETWEEN -12.30 AND -11.80'
+            )->fetchColumn();
+            if ($limaCount >= 35) {
+                return;
+            }
+            $seedFile = __DIR__ . '/../Data/LimaFuelStationsSeed.php';
+            if (!is_file($seedFile)) {
+                return;
+            }
+            $lock = (int) $this->db->query("SELECT GET_LOCK('radarperu_seed_lima_fuel', 0)")->fetchColumn();
+            if ($lock !== 1) {
+                return;
+            }
+            try {
+                $limaCount2 = (int) $this->db->query(
+                    'SELECT COUNT(*) FROM fuel_stations WHERE latitude BETWEEN -12.30 AND -11.80'
+                )->fetchColumn();
+                if ($limaCount2 >= 35) {
+                    return;
+                }
+                $rows = require $seedFile;
+                if (!is_array($rows)) {
+                    return;
+                }
+                $stmt = $this->db->prepare(
+                    'INSERT INTO fuel_stations
+                        (name, brand, latitude, longitude, address, department,
+                         price_regular, price_premium, price_diesel, price_glp, price_gnv,
+                         is_24h, verification_status, confirmations, last_updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "verified", 3, NOW())'
+                );
+                foreach ($rows as $r) {
+                    $stmt->execute($r);
+                }
+            } finally {
+                $this->db->query("SELECT RELEASE_LOCK('radarperu_seed_lima_fuel')");
+            }
+        } catch (\Throwable $e) {
+            // Silencioso si falta permiso
+        }
+    }
+
+    private function ensurePeruFuelStations(): void
+    {
+        try {
+            $provCount = (int) $this->db->query(
+                'SELECT COUNT(*) FROM fuel_stations WHERE department NOT IN ("Lima", "Callao")'
+            )->fetchColumn();
+            if ($provCount >= 50) {
+                return;
+            }
+            $seedFile = __DIR__ . '/../Data/PeruFuelStationsSeed.php';
+            if (!is_file($seedFile)) {
+                return;
+            }
+            $lock = (int) $this->db->query("SELECT GET_LOCK('radarperu_seed_peru_fuel', 0)")->fetchColumn();
+            if ($lock !== 1) {
+                return;
+            }
+            try {
+                $provCount2 = (int) $this->db->query(
+                    'SELECT COUNT(*) FROM fuel_stations WHERE department NOT IN ("Lima", "Callao")'
+                )->fetchColumn();
+                if ($provCount2 >= 50) {
+                    return;
+                }
+                $rows = require $seedFile;
+                if (!is_array($rows)) {
+                    return;
+                }
+                $stmt = $this->db->prepare(
+                    'INSERT INTO fuel_stations
+                        (name, brand, latitude, longitude, address, department,
+                         price_regular, price_premium, price_diesel, price_glp, price_gnv,
+                         is_24h, verification_status, confirmations, last_updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "verified", 3, NOW())'
+                );
+                foreach ($rows as $r) {
+                    $stmt->execute($r);
+                }
+            } finally {
+                $this->db->query("SELECT RELEASE_LOCK('radarperu_seed_peru_fuel')");
+            }
+        } catch (\Throwable $e) {
+            // Silencioso si falta permiso
+        }
+    }
+
     private function seedParkingLots(): void
     {
         $rows = [
@@ -187,18 +392,39 @@ final class PlacesController
     public function listFuel(): void
     {
         try {
+            // Auto-actualizar precios cada 24 horas si venció el intervalo
+            $syncService = new FuelPriceSyncService($this->db);
+            $syncService->runIfDue(24);
+            $syncStatus = $syncService->getStatus();
+
             $rows = $this->db->query(
                 'SELECT id, name, brand, latitude, longitude, address, department,
                         price_regular, price_premium, price_diesel, price_glp, price_gnv,
                         is_24h, verification_status, confirmations, last_updated_at
                  FROM fuel_stations
                  ORDER BY (verification_status = "verified") DESC, confirmations DESC, id DESC
-                 LIMIT 300'
+                 LIMIT 1000'
             )->fetchAll();
-            Http::json(['ok' => true, 'count' => count($rows), 'data' => $rows]);
+            Http::json([
+                'ok' => true,
+                'count' => count($rows),
+                'price_sync' => $syncStatus,
+                'data' => $rows,
+            ]);
         } catch (\Throwable $e) {
             Http::json(['ok' => true, 'count' => 0, 'data' => []]);
         }
+    }
+
+    public function syncFuelPrices(): void
+    {
+        $expectedPin = (string) Env::get('ADMIN_PIN', 'radarperu2026');
+        $providedPin = trim((string) ($_SERVER['HTTP_X_ADMIN_PIN'] ?? $_GET['pin'] ?? ''));
+        if ($expectedPin === '' || !hash_equals($expectedPin, $providedPin)) {
+            Http::error('PIN de administrador incorrecto.', 401);
+        }
+        $syncService = new FuelPriceSyncService($this->db);
+        Http::json($syncService->syncNow(true));
     }
 
     public function storeFuel(): void
@@ -517,6 +743,111 @@ final class PlacesController
             Http::error('Servicio de asistencia no encontrado.', 404);
         }
         Http::json(['ok' => true, 'id' => $id]);
+    }
+
+    public function updateLocation(string $kind, int $id): void
+    {
+        $tableMap = [
+            'fuel' => 'fuel_stations',
+            'parking' => 'parking_lots',
+            'assistance' => 'roadside_services',
+        ];
+        if (!isset($tableMap[$kind])) {
+            Http::error('Tipo de punto inválido.', 422);
+        }
+
+        $body = Http::readJsonBody();
+        $email = mb_strtolower(trim((string) ($body['email'] ?? $_SERVER['HTTP_X_USER_EMAIL'] ?? '')));
+        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            Http::error('Debes iniciar sesión con un correo Gmail autorizado para mover puntos.', 403);
+        }
+
+        try {
+            $perm = $this->db->prepare(
+                'SELECT can_move_radars FROM user_sync_profiles WHERE email = :email LIMIT 1'
+            );
+            $perm->execute([':email' => $email]);
+            $row = $perm->fetch();
+            if (!$row || empty($row['can_move_radars'])) {
+                Http::error('Tu cuenta no tiene permiso para mover puntos en el mapa.', 403);
+            }
+        } catch (\Throwable $e) {
+            Http::error('No se pudo validar tu permiso de administrador.', 403);
+        }
+
+        $lat = $body['latitude'] ?? null;
+        $lng = $body['longitude'] ?? null;
+        if (!is_numeric($lat) || !is_numeric($lng) || abs((float) $lat) > 90 || abs((float) $lng) > 180) {
+            Http::error('Coordenadas inválidas.', 422);
+        }
+
+        $table = $tableMap[$kind];
+        $stmt = $this->db->prepare(
+            "UPDATE {$table}
+             SET latitude = :lat, longitude = :lng, last_updated_at = NOW()
+             WHERE id = :id"
+        );
+        $stmt->execute([
+            ':lat' => (float) $lat,
+            ':lng' => (float) $lng,
+            ':id' => $id,
+        ]);
+        if ($stmt->rowCount() === 0) {
+            Http::error('Punto no encontrado.', 404);
+        }
+
+        Http::json([
+            'ok' => true,
+            'kind' => $kind,
+            'id' => $id,
+            'latitude' => (float) $lat,
+            'longitude' => (float) $lng,
+        ]);
+    }
+
+    public function deletePlace(string $kind, int $id): void
+    {
+        $tableMap = [
+            'fuel' => 'fuel_stations',
+            'parking' => 'parking_lots',
+            'assistance' => 'roadside_services',
+        ];
+        if (!isset($tableMap[$kind])) {
+            Http::error('Tipo de punto inválido.', 422);
+        }
+
+        $body = Http::readJsonBody();
+        $email = mb_strtolower(trim((string) ($body['email'] ?? $_SERVER['HTTP_X_USER_EMAIL'] ?? '')));
+        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            Http::error('Debes iniciar sesión con un correo Gmail autorizado para eliminar puntos.', 403);
+        }
+
+        try {
+            $perm = $this->db->prepare(
+                'SELECT can_move_radars FROM user_sync_profiles WHERE email = :email LIMIT 1'
+            );
+            $perm->execute([':email' => $email]);
+            $row = $perm->fetch();
+            if (!$row || empty($row['can_move_radars'])) {
+                Http::error('Tu cuenta no tiene permiso para eliminar puntos en el mapa.', 403);
+            }
+        } catch (\Throwable $e) {
+            Http::error('No se pudo validar tu permiso de administrador.', 403);
+        }
+
+        $table = $tableMap[$kind];
+        $stmt = $this->db->prepare("DELETE FROM {$table} WHERE id = :id");
+        $stmt->execute([':id' => $id]);
+        if ($stmt->rowCount() === 0) {
+            Http::error('Punto no encontrado.', 404);
+        }
+
+        Http::json([
+            'ok' => true,
+            'deleted' => true,
+            'kind' => $kind,
+            'id' => $id,
+        ]);
     }
 
     private function parsePrice(mixed $val): ?float

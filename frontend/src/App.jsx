@@ -44,6 +44,7 @@ import {
   createRadar,
   createRoadsideService,
   createTrafficIncident,
+  deletePlace,
   fetchFuelStations,
   fetchLearnedRoads,
   fetchParkingLots,
@@ -62,6 +63,7 @@ import {
   submitVoiceReport,
   updateFuelPrices,
   updateParkingAvailability,
+  updatePlaceLocation,
   updateRadarLocation,
   updateTrafficIncidentLocation,
   uploadRadarPhoto,
@@ -2658,12 +2660,82 @@ export default function App() {
     );
   };
 
+  const handleMovePlace = (kind, id, lat, lng) => {
+    if (!canMoveRadars || !gmailAccount?.email) {
+      showToast('No tienes permiso para mover puntos en el mapa');
+      return;
+    }
+    const list =
+      kind === 'fuel' ? fuelStations : kind === 'parking' ? parkingLots : roadsideServices;
+    const target = list.find((item) => item.id === id);
+    if (!target) return;
+
+    setPendingRadarMove({
+      kind,
+      id,
+      title: target.name || 'Punto en el mapa',
+      prevLat: Number(target.latitude),
+      prevLng: Number(target.longitude),
+      lat: Number(lat),
+      lng: Number(lng),
+    });
+
+    if (kind === 'fuel') {
+      setFuelStations((prev) =>
+        prev.map((st) => (st.id === id ? { ...st, latitude: lat, longitude: lng } : st))
+      );
+    } else if (kind === 'parking') {
+      setParkingLots((prev) =>
+        prev.map((lot) => (lot.id === id ? { ...lot, latitude: lat, longitude: lng } : lot))
+      );
+    } else if (kind === 'assistance') {
+      setRoadsideServices((prev) =>
+        prev.map((svc) => (svc.id === id ? { ...svc, latitude: lat, longitude: lng } : svc))
+      );
+    }
+  };
+
+  const handleDeleteServerPlace = async (kind, id, label) => {
+    if (!canMoveRadars || !gmailAccount?.email) {
+      showToast('No tienes permiso para eliminar puntos');
+      return;
+    }
+    if (!window.confirm(`¿Eliminar "${label || 'este punto'}" permanentemente del mapa?`)) {
+      return;
+    }
+    try {
+      await deletePlace(kind, id, gmailAccount.email);
+      if (kind === 'fuel') {
+        setFuelStations((prev) => prev.filter((st) => st.id !== id));
+      } else if (kind === 'parking') {
+        setParkingLots((prev) => prev.filter((lot) => lot.id !== id));
+      } else if (kind === 'assistance') {
+        setRoadsideServices((prev) => prev.filter((svc) => svc.id !== id));
+      }
+      showToast('🗑️ Punto eliminado del servidor');
+    } catch (err) {
+      showToast(err?.message || 'No se pudo eliminar el punto');
+    }
+  };
+
   const handleCancelRadarMove = () => {
     if (!pendingRadarMove) return;
     const { kind, id, prevLat, prevLng } = pendingRadarMove;
     if (kind === 'traffic') {
       setTrafficIncidents((prev) =>
         prev.map((inc) => (inc.id === id ? { ...inc, latitude: prevLat, longitude: prevLng } : inc))
+      );
+    } else if (kind === 'fuel') {
+      setFuelStations((prev) =>
+        prev.map((st) => (st.id === id ? { ...st, latitude: prevLat, longitude: prevLng } : st))
+      );
+    } else if (kind === 'parking') {
+      setParkingLots((prev) =>
+        prev.map((lot) => (lot.id === id ? { ...lot, latitude: prevLat, longitude: prevLng } : lot))
+      );
+    } else if (kind === 'assistance') {
+      setRoadsideServices((prev) =>
+        prev.map((svc) => (svc.id === id ? { ...svc, latitude: prevLat, longitude: prevLng } : svc))
       );
     } else {
       setRadars((prev) =>
@@ -2681,6 +2753,8 @@ export default function App() {
     try {
       if (kind === 'traffic') {
         await updateTrafficIncidentLocation(id, lat, lng, gmailAccount.email);
+      } else if (kind === 'fuel' || kind === 'parking' || kind === 'assistance') {
+        await updatePlaceLocation(kind, id, lat, lng, gmailAccount.email);
       } else {
         await updateRadarLocation(id, lat, lng, gmailAccount.email);
       }
@@ -2691,6 +2765,18 @@ export default function App() {
       if (kind === 'traffic') {
         setTrafficIncidents((prev) =>
           prev.map((inc) => (inc.id === id ? { ...inc, latitude: prevLat, longitude: prevLng } : inc))
+        );
+      } else if (kind === 'fuel') {
+        setFuelStations((prev) =>
+          prev.map((st) => (st.id === id ? { ...st, latitude: prevLat, longitude: prevLng } : st))
+        );
+      } else if (kind === 'parking') {
+        setParkingLots((prev) =>
+          prev.map((lot) => (lot.id === id ? { ...lot, latitude: prevLat, longitude: prevLng } : lot))
+        );
+      } else if (kind === 'assistance') {
+        setRoadsideServices((prev) =>
+          prev.map((svc) => (svc.id === id ? { ...svc, latitude: prevLat, longitude: prevLng } : svc))
         );
       } else {
         setRadars((prev) =>
@@ -3491,8 +3577,12 @@ export default function App() {
           roadsideServices={filteredRoadsideServices}
           onConfirmFuel={handleConfirmFuel}
           onUpdateFuelPrices={handleUpdateFuelPrices}
+          onCreateFuel={handleCreateFuel}
           onUpdateParkingAvailability={handleUpdateParkingAvailability}
           onConfirmAssistance={handleConfirmAssistance}
+          canEditPlaces={canMoveRadars}
+          onMovePlace={handleMovePlace}
+          onDeletePlace={handleDeleteServerPlace}
           onNavigateToPlace={handleSelectDestination}
         />
 

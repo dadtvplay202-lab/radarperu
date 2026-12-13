@@ -621,8 +621,12 @@ export default function RadarMap({
   roadsideServices = [],
   onConfirmFuel,
   onUpdateFuelPrices,
+  onCreateFuel,
   onUpdateParkingAvailability,
   onConfirmAssistance,
+  canEditPlaces = false,
+  onMovePlace,
+  onDeletePlace,
   onNavigateToPlace,
 }) {
   const tomtom = getTomTomTrafficConfig();
@@ -957,12 +961,17 @@ export default function RadarMap({
         showFuel={showFuelLayer}
         showParking={showParkingLayer}
         showAssistance={showAssistanceLayer}
+        repositionMode={repositionMode}
+        canEditPlaces={canEditPlaces}
+        onMovePlace={onMovePlace}
+        onDeletePlace={onDeletePlace}
         fuelStations={fuelStations}
         parkingLots={parkingLots}
         roadsideServices={roadsideServices}
         userPosition={userPosition}
         onConfirmFuel={onConfirmFuel}
         onUpdateFuelPrices={onUpdateFuelPrices}
+        onCreateFuel={onCreateFuel}
         onUpdateParkingAvailability={onUpdateParkingAvailability}
         onConfirmAssistance={onConfirmAssistance}
         onNavigateToPlace={onNavigateToPlace}

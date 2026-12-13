@@ -456,3 +456,19 @@ export async function confirmRoadsideService(id) {
     method: 'POST',
   });
 }
+
+export async function updatePlaceLocation(kind, id, latitude, longitude, userEmail = '') {
+  return request(`/places/${kind}/${id}/location`, {
+    method: 'POST',
+    headers: userEmail ? { 'X-User-Email': userEmail } : {},
+    body: JSON.stringify({ latitude, longitude, email: userEmail }),
+  });
+}
+
+export async function deletePlace(kind, id, userEmail = '') {
+  return request(`/places/${kind}/${id}/delete`, {
+    method: 'POST',
+    headers: userEmail ? { 'X-User-Email': userEmail } : {},
+    body: JSON.stringify({ email: userEmail }),
+  });
+}
