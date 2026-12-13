@@ -1,4 +1,12 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+const IS_NATIVE_APK =
+  typeof window !== 'undefined' &&
+  (Boolean(window.Capacitor?.isNativePlatform?.()) ||
+    window.location.protocol === 'capacitor:' ||
+    (window.location.hostname === 'localhost' && !window.location.port));
+
+const API_BASE =
+  import.meta.env.VITE_API_BASE_URL ||
+  (IS_NATIVE_APK ? 'https://radarperu.dadtvplay.com/api' : '/api');
 
 // Datos locales de respaldo para que el mapa funcione incluso antes de iniciar PHP/MySQL
 const FALLBACK_RADARS = [
@@ -478,4 +486,86 @@ export async function deletePlace(kind, id, userEmail = '') {
     headers: userEmail ? { 'X-User-Email': userEmail } : {},
     body: JSON.stringify({ email: userEmail }),
   });
+}
+
+const EXTERNAL_MAP_URL_RE =
+  /https?:\/\/(?:maps\.app\.goo\.gl|goo\.gl\/maps|(?:www\.)?google\.com(?:\.pe)?\/maps|maps\.google\.com|(?:www\.|ul\.)?waze\.com|maps\.apple\.com)[^\s<>"]*/i;
+
+const RAW_COORDS_RE = /^\s*(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})\s*$/;
+
+export function isExternalMapLink(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  return EXTERNAL_MAP_URL_RE.test(s) || /^geo:-?\d/i.test(s) || RAW_COORDS_RE.test(s);
+}
+
+function parseDirectCoords(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return null;
+
+  let decoded = text;
+  try {
+    decoded = decodeURIComponent(text);
+  } catch {
+    decoded = text;
+  }
+
+  const rawMatch = decoded.match(RAW_COORDS_RE);
+  if (rawMatch) {
+    const lat = Number(rawMatch[1]);
+    const lng = Number(rawMatch[2]);
+    if (lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+      return { lat, lng, label: `Ubicación (${lat.toFixed(5)}, ${lng.toFixed(5)})`, provider: 'coords' };
+    }
+  }
+
+  const provider = /waze\.com/i.test(decoded) ? 'waze' : 'google_maps';
+  let label = '';
+  const placeMatch = decoded.match(/\/maps\/place\/([^/@?]+)/i);
+  if (placeMatch) {
+    label = placeMatch[1].replace(/\+/g, ' ').trim();
+  }
+
+  const patterns = [
+    /^geo:(-?\d{1,2}\.\d{3,}),(-?\d{1,3}\.\d{3,})/i,
+    /!3d(-?\d{1,2}\.\d{3,})!4d(-?\d{1,3}\.\d{3,})/,
+    /@(-?\d{1,2}\.\d{3,}),(-?\d{1,3}\.\d{3,})/,
+    /[?&](?:q|query|ll|destination|daddr|center)=(?:loc:)?(-?\d{1,2}\.\d{3,})[,\s]+(-?\d{1,3}\.\d{3,})/i,
+    /to=ll\.(-?\d{1,2}\.\d{3,})[,\s]+(-?\d{1,3}\.\d{3,})/i,
+  ];
+
+  for (const pat of patterns) {
+    const m = decoded.match(pat);
+    if (m) {
+      const lat = Number(m[1]);
+      const lng = Number(m[2]);
+      if (lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 && !(lat === 0 && lng === 0)) {
+        return {
+          lat,
+          lng,
+          label: label || (provider === 'waze' ? 'Ubicación de Waze' : 'Ubicación de Google Maps'),
+          provider,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export async function resolveExternalMapLink(rawText) {
+  const direct = parseDirectCoords(rawText);
+  if (direct) return direct;
+
+  const urlMatch = String(rawText || '').match(EXTERNAL_MAP_URL_RE);
+  if (!urlMatch) {
+    throw new Error('Pega un enlace válido de Google Maps o Waze.');
+  }
+
+  const data = await request(`/places/resolve-link?url=${encodeURIComponent(urlMatch[0])}`);
+  return {
+    lat: Number(data.lat),
+    lng: Number(data.lng),
+    label: data.label || (data.provider === 'waze' ? 'Ubicación de Waze' : 'Ubicación de Google Maps'),
+    provider: data.provider || 'google_maps',
+  };
 }

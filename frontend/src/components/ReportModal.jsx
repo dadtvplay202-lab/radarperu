@@ -25,6 +25,7 @@ export default function ReportModal({
   onSubmitAssistance,
   speedCorrections,
   onSaveSpeedCorrection,
+  currentRoadInfo,
 }) {
   const [mode, setMode] = useState('traffic');
   const [selectedRoad, setSelectedRoad] = useState(null);
@@ -35,22 +36,37 @@ export default function ReportModal({
   useEffect(() => {
     if (mode !== 'limit') return;
     const controller = new AbortController();
-    setSelectedRoad(null);
+    const fallbackRoad =
+      currentRoadInfo &&
+      currentRoadInfo.lookupPosition &&
+      haversineMeters(
+        coords.lat,
+        coords.lng,
+        currentRoadInfo.lookupPosition.lat,
+        currentRoadInfo.lookupPosition.lng
+      ) <= 250
+        ? currentRoadInfo
+        : {
+            wayId: `coords:${coords.lat.toFixed(4)},${coords.lng.toFixed(4)}`,
+            roadName: currentRoadInfo?.roadName || 'Tramo actual (por GPS)',
+            speedLimit: currentRoadInfo?.speedLimit ?? null,
+            fallback: true,
+          };
+
+    setSelectedRoad(fallbackRoad);
     setRoadError('');
     fetchRoadSpeedLimit(coords.lat, coords.lng, controller.signal)
       .then((road) => {
         if (controller.signal.aborted) return;
-        if (!road?.wayId) {
-          setRoadError('No se pudo identificar el tramo. Vuelve a intentarlo marcando la vía en el mapa.');
-          return;
+        if (road?.wayId) {
+          setSelectedRoad(road);
         }
-        setSelectedRoad(road);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setRoadError('No se pudo consultar la vía. Inténtalo de nuevo.');
+        // Mantiene el tramo por GPS para que siempre permita guardar el límite
       });
     return () => controller.abort();
-  }, [mode, coords]);
+  }, [mode, coords, currentRoadInfo]);
 
   const existingCorrection = selectedRoad && speedCorrections.find((item) =>
     item.wayId === selectedRoad.wayId && item.school === school &&
@@ -102,10 +118,19 @@ export default function ReportModal({
     setSaving(true);
     try {
       if (mode === 'limit') {
-        if (!selectedRoad) return;
+        const targetRoad = selectedRoad || {
+          wayId: `coords:${coords.lat.toFixed(4)},${coords.lng.toFixed(4)}`,
+          roadName: 'Tramo actual (por GPS)',
+        };
+        const finalLimit = school ? 30 : Number(correctedLimit ?? existingCorrection?.speedLimit);
+        if (!school && (!Number.isFinite(finalLimit) || finalLimit < 10 || finalLimit > 130)) {
+          setRoadError('Ingresa un límite válido entre 10 y 130 km/h.');
+          return;
+        }
         onSaveSpeedCorrection({
-          wayId: selectedRoad.wayId,
-          speedLimit: school ? 30 : Number(correctedLimit ?? existingCorrection?.speedLimit),
+          wayId: targetRoad.wayId,
+          roadName: targetRoad.roadName || '',
+          speedLimit: finalLimit,
           school,
           lat: coords.lat,
           lng: coords.lng,
@@ -252,12 +277,35 @@ export default function ReportModal({
                     </select>
                   </label>
                   {!school && (
-                    <label>
-                      Límite señalizado (km/h)
-                      <input type="number" required min="10" max="130"
-                        value={correctedLimit ?? existingCorrection?.speedLimit ?? ''}
-                        onChange={(e) => setCorrectedLimit(e.target.value)} />
-                    </label>
+                    <>
+                      <label>
+                        Límite señalizado (km/h)
+                        <input type="number" required min="10" max="130"
+                          placeholder="Ej. 90 o 100"
+                          value={correctedLimit ?? existingCorrection?.speedLimit ?? ''}
+                          onChange={(e) => setCorrectedLimit(e.target.value)} />
+                      </label>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                        {[30, 50, 60, 80, 90, 100].map((val) => (
+                          <button
+                            key={val}
+                            type="button"
+                            className="btn-secondary"
+                            style={{
+                              padding: '5px 10px',
+                              fontSize: '0.8rem',
+                              borderColor:
+                                Number(correctedLimit ?? existingCorrection?.speedLimit) === val
+                                  ? '#38bdf8'
+                                  : undefined,
+                            }}
+                            onClick={() => setCorrectedLimit(String(val))}
+                          >
+                            {val} km/h
+                          </button>
+                        ))}
+                      </div>
+                    </>
                   )}
                   <p>{school ? 'Se aplica cerca del punto marcado, sobre esta vía.' : 'Se aplica a este tramo del mapa.'} Se guarda en este dispositivo.</p>
                   {existingCorrection && (

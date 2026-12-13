@@ -709,31 +709,69 @@ export function computePolylineLengthMeters(polyline) {
 
 export function sliceRemainingPolyline(position, polyline, minIdx = 0) {
   if (!position || !Array.isArray(polyline) || polyline.length < 2) {
-    return { remainingPolyline: polyline || [], nextIdx: 0 };
+    return {
+      remainingPolyline: polyline || [],
+      nextIdx: 0,
+      snappedPoint: null,
+      snapDistanceMeters: Infinity,
+      segmentHeading: null,
+    };
   }
 
-  const startSearch = Math.max(0, Math.min(minIdx, polyline.length - 1));
-  let bestIdx = startSearch;
+  const startSearch = Math.max(0, Math.min(minIdx, polyline.length - 2));
+  const cosLat = Math.cos((position.lat * Math.PI) / 180);
+  let bestSegIdx = startSearch;
+  let bestProj = polyline[startSearch];
   let minDist = Infinity;
 
-  for (let i = startSearch; i < polyline.length; i += 1) {
-    const [pLat, pLng] = polyline[i];
-    const d = haversineMeters(position.lat, position.lng, pLat, pLng);
+  for (let i = startSearch; i < polyline.length - 1; i += 1) {
+    const [aLat, aLng] = polyline[i];
+    const [bLat, bLng] = polyline[i + 1];
+    const ax = aLng * cosLat;
+    const ay = aLat;
+    const bx = bLng * cosLat;
+    const by = bLat;
+    const px = position.lng * cosLat;
+    const py = position.lat;
+
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    let t = lenSq > 1e-12 ? ((px - ax) * dx + (py - ay) * dy) / lenSq : 0;
+    t = Math.max(0, Math.min(1, t));
+
+    const projLat = aLat + t * (bLat - aLat);
+    const projLng = aLng + t * (bLng - aLng);
+    const d = haversineMeters(position.lat, position.lng, projLat, projLng);
     if (d < minDist) {
       minDist = d;
-      bestIdx = i;
+      bestSegIdx = i;
+      bestProj = [projLat, projLng];
     }
   }
 
   // Si está muy lejos de la ruta (> 150 m), mantener polilínea mientras recalcula
   if (minDist > 150) {
-    return { remainingPolyline: polyline, nextIdx: startSearch };
+    return {
+      remainingPolyline: polyline,
+      nextIdx: startSearch,
+      snappedPoint: null,
+      snapDistanceMeters: minDist,
+      segmentHeading: null,
+    };
   }
 
-  const nextVertexIdx = Math.min(bestIdx + 1, polyline.length - 1);
+  const [segALat, segALng] = polyline[bestSegIdx];
+  const [segBLat, segBLng] = polyline[bestSegIdx + 1];
+  const segmentHeading = bearingDegrees(segALat, segALng, segBLat, segBLng);
+  const anchorPoint = minDist <= 35 ? bestProj : [position.lat, position.lng];
+
   return {
-    remainingPolyline: [[position.lat, position.lng], ...polyline.slice(nextVertexIdx)],
-    nextIdx: bestIdx,
+    remainingPolyline: [anchorPoint, ...polyline.slice(bestSegIdx + 1)],
+    nextIdx: bestSegIdx,
+    snappedPoint: minDist <= 30 ? { lat: bestProj[0], lng: bestProj[1] } : null,
+    snapDistanceMeters: minDist,
+    segmentHeading,
   };
 }
 
@@ -926,14 +964,20 @@ function normalizeRoadText(text) {
  */
 export function inferSpeedLimitFromRoad({ roadName, highway, maxspeed } = {}) {
   const parsedMax = parseMaxspeedTag(maxspeed);
+  const name = normalizeRoadText(roadName);
+  const hw = String(highway || '').replace(/_link$/, '');
+
+  // Panamericana Norte / Sur (PE-1N / PE-1S) en todo el Perú: 90 a 100 km/h
+  // (corrige tramos con maxspeed=70 desactualizado en OSM o prefijo "Avenida Panamericana")
+  if (name && /\b(panamericana|pe-1n|pe-1s|pe-1)\b/.test(name)) {
+    if (parsedMax && parsedMax >= 90 && parsedMax <= 100) return parsedMax;
+    return hw === 'trunk' ? 90 : 100;
+  }
+
   if (parsedMax) return parsedMax;
 
-  const name = normalizeRoadText(roadName);
   if (name) {
-    if (/^(av\.?\s|avenida\b|prolongacion\b)/.test(name)) return 50;
-    if (
-      /\b(panamericana|pe-1n|pe-1s|pe-1|interoceanica|carretera)\b/.test(name)
-    ) {
+    if (/\b(interoceanica|carretera)\b/.test(name)) {
       return 100;
     }
     if (/\bautopista\b/.test(name)) {
@@ -953,7 +997,6 @@ export function inferSpeedLimitFromRoad({ roadName, highway, maxspeed } = {}) {
     }
   }
 
-  const hw = String(highway || '').replace(/_link$/, '');
   if (hw === 'motorway') return 100;
   if (hw === 'trunk') return 90;
   if (hw === 'primary') return 50;
@@ -1051,6 +1094,12 @@ export async function fetchRoadSpeedLimit(lat, lng, signal, telemetryCtx = null)
   if (signal?.aborted) return null;
 
   if (localRoad && localRoad.validation_status !== 'needs_recheck' && localRoad.street_name) {
+    const normalizedLimit = inferSpeedLimitFromRoad({
+      roadName: localRoad.street_name,
+      highway: localRoad.highway_type,
+      maxspeed: localRoad.max_speed_kmh,
+    });
+
     // Enriquecer velocidad promedio, sentido y usuarios únicos en segundo plano
     if (telemetryCtx && (telemetryCtx.accuracy == null || telemetryCtx.accuracy <= 35)) {
       ingestLearnedRoad({
@@ -1058,7 +1107,7 @@ export async function fetchRoadSpeedLimit(lat, lng, signal, telemetryCtx = null)
         longitude: lng,
         street_name: localRoad.street_name,
         highway_type: localRoad.highway_type,
-        max_speed_kmh: localRoad.max_speed_kmh,
+        max_speed_kmh: normalizedLimit,
         speed_kmh: telemetryCtx.speedKmh,
         heading: telemetryCtx.heading,
         accuracy: telemetryCtx.accuracy,
@@ -1072,12 +1121,7 @@ export async function fetchRoadSpeedLimit(lat, lng, signal, telemetryCtx = null)
       (localRoad.id ? `rp:${localRoad.id}` : `road:${normalizeRoadText(localRoad.street_name)}`);
 
     return {
-      speedLimit:
-        localRoad.max_speed_kmh ||
-        inferSpeedLimitFromRoad({
-          roadName: localRoad.street_name,
-          highway: localRoad.highway_type,
-        }),
+      speedLimit: normalizedLimit,
       roadName: localRoad.street_name,
       wayId: stableWayId,
       directionLabel: localRoad.direction_label,

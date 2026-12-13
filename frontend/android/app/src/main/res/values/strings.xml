@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">FADE</string>
+    <string name="app_description">Frecuencia de Alerta y Detección Exacta</string>
+    <string name="title_activity_main">FADE — Frecuencia de Alerta y Detección Exacta</string>
+    <string name="package_name">com.dadtvplay.fade</string>
+    <string name="custom_url_scheme">com.dadtvplay.fade</string>
+</resources>

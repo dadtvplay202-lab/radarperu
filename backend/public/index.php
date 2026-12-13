@@ -180,6 +180,8 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $roadKnowledgeController->stats();
 } elseif ($uriPath === '/api/places/search' && $method === 'GET') {
     $trafficController->searchPlaces();
+} elseif ($uriPath === '/api/places/resolve-link' && $method === 'GET') {
+    $trafficController->resolveMapLink();
 } elseif ($uriPath === '/api/places/fuel' && $method === 'GET') {
     $placesController->listFuel();
 } elseif ($uriPath === '/api/places/fuel' && $method === 'POST') {

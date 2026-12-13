@@ -7,6 +7,12 @@ import AdminPage from './components/AdminPage';
 
 const isAdminRoute = window.location.pathname.replace(/\/+$/, '') === '/admin';
 
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     {isAdminRoute ? <AdminPage /> : <App />}

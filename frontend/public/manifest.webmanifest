@@ -1,10 +1,19 @@
 {
-  "name": "Radar Perú GPS",
-  "short_name": "Radar Perú",
-  "description": "Navegación GPS con OpenStreetMap, radares de velocidad y tráfico en Perú.",
+  "name": "FADE — Frecuencia de Alerta y Detección Exacta",
+  "short_name": "FADE",
+  "description": "Frecuencia de Alerta y Detección Exacta. Navegación GPS, radares de velocidad y tráfico en vivo.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f172a",
   "theme_color": "#0f172a",
-  "orientation": "any"
+  "orientation": "any",
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "share_title",
+      "text": "share_text",
+      "url": "share_url"
+    }
+  }
 }

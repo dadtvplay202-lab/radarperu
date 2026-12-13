@@ -11,7 +11,13 @@ import {
 } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet-rotate';
-import { computePolylineLengthMeters, formatDistance, formatDuration } from '../services/navigation';
+import {
+  bearingDegrees,
+  computePolylineLengthMeters,
+  formatDistance,
+  formatDuration,
+  sliceRemainingPolyline,
+} from '../services/navigation';
 import { getTomTomTrafficConfig } from '../services/trafficTomTom';
 import { resolveTollAssistance } from '../services/tollConcessions';
 import PlacesMapLayers from './PlacesMapLayers';
@@ -435,19 +441,39 @@ function MapController({
     let targetLat = pos.lat;
     let targetLng = pos.lng;
 
-    // En modo conducción/viaje, desplazar la cámara ~65 m adelante para ver más ruta y ubicar el auto abajo
-    if ((isDriving || isTrip) && typeof pos.heading === 'number' && !Number.isNaN(pos.heading)) {
-      const rad = (pos.heading * Math.PI) / 180;
-      const offsetMeters = isTrip ? 65 : 85;
+    // Determinar rumbo efectivo: GPS en movimiento -> primer tramo de la ruta -> orientación actual del mapa
+    let headingDeg =
+      typeof pos.heading === 'number' && !Number.isNaN(pos.heading) ? pos.heading : null;
+    if (headingDeg === null && Array.isArray(routePolyline) && routePolyline.length >= 2) {
+      const [aLat, aLng] = routePolyline[0];
+      const [bLat, bLng] = routePolyline[1];
+      headingDeg = bearingDegrees(aLat, aLng, bLat, bLng);
+    }
+    if (headingDeg === null && typeof bearing === 'number' && !Number.isNaN(bearing)) {
+      headingDeg = ((-bearing % 360) + 360) % 360;
+    }
+
+    // Zoom 17 nativo OSM: vías nítidas y amplio campo visual hacia adelante
+    const desiredZoom = isTrip ? 17 : isDriving ? 17 : 16;
+
+    // En modo conducción o viaje, posicionar el auto en el tercio inferior (~66% desde arriba)
+    // para ver mejor el mapa hacia adelante y sin que lo tape el velocímetro inferior
+    if ((isDriving || isTrip) && headingDeg !== null) {
+      const mapHeightPx = map.getSize()?.y || 700;
+      const effectiveZoom = Math.max(map.getZoom(), desiredZoom);
+      const metersPerPx =
+        (156543.03392 * Math.cos((pos.lat * Math.PI) / 180)) / (2 ** effectiveZoom);
+      const shiftPx = Math.round(mapHeightPx * 0.16);
+      const offsetMeters = shiftPx * metersPerPx;
+      const rad = (headingDeg * Math.PI) / 180;
       targetLat += (Math.cos(rad) * offsetMeters) / 111320;
       targetLng +=
         (Math.sin(rad) * offsetMeters) / (111320 * Math.cos((pos.lat * Math.PI) / 180));
     }
 
-    const desiredZoom = isTrip ? 18 : isDriving ? 17 : 16;
     isProgrammaticMoveRef.current = true;
     if (map.getZoom() < desiredZoom) {
-      map.setView([targetLat, targetLng], Math.max(map.getZoom(), desiredZoom), {
+      map.setView([targetLat, targetLng], desiredZoom, {
         animate: true,
       });
     } else {
@@ -539,6 +565,17 @@ function MapController({
       if (recenterTimerRef.current) {
         clearTimeout(recenterTimerRef.current);
         recenterTimerRef.current = null;
+      }
+      if (
+        (typeof userPosition.heading !== 'number' || Number.isNaN(userPosition.heading)) &&
+        Array.isArray(routePolyline) &&
+        routePolyline.length >= 2 &&
+        typeof onBearingChange === 'function'
+      ) {
+        const [aLat, aLng] = routePolyline[0];
+        const [bLat, bLng] = routePolyline[1];
+        const initHeading = bearingDegrees(aLat, aLng, bLat, bLng);
+        onBearingChange((360 - initHeading) % 360);
       }
       moveToGpsPosition(userPosition, drivingView, true);
     }
@@ -698,11 +735,14 @@ export default function RadarMap({
       rotateControl={false}
       bearing={bearing}
     >
-      {/* Capa base OpenStreetMap */}
+      {/* Capa base OpenStreetMap con buffer ampliado para zonas sin señal */}
       <TileLayer
         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
         url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+        maxNativeZoom={17}
         maxZoom={19}
+        keepBuffer={6}
+        updateWhenIdle={false}
       />
 
       {/* Capa visual de tráfico en vivo TomTom (verde/ámbar/rojo en todas las vías) */}
@@ -734,35 +774,47 @@ export default function RadarMap({
       />
       <MapClickHandler onMapClick={onMapClick} />
 
-      {/* Posición GPS del conductor */}
-      {userPosition && (
-        <>
-          <Circle
-            center={[userPosition.lat, userPosition.lng]}
-            radius={Math.min(userPosition.accuracy || 35, 120)}
-            pathOptions={{ color: '#38bdf8', fillColor: '#38bdf8', fillOpacity: 0.14, weight: 1 }}
-          />
-          <Marker
-            position={[userPosition.lat, userPosition.lng]}
-            icon={
-              tripActive
-                ? createUserCarIcon(
-                    (typeof userPosition.heading === 'number' &&
-                    !Number.isNaN(userPosition.heading)
-                      ? userPosition.heading
-                      : 0) + (bearing || 0)
-                  )
-                : userGpsIcon
-            }
-          >
-            <Popup>
-              <strong>Tu ubicación GPS</strong>
-              <br />
-              Velocidad: {userPosition.speedKmh ?? 0} km/h
-            </Popup>
-          </Marker>
-        </>
-      )}
+      {/* Posición GPS del conductor (alineada sobre la ruta activa al conducir) */}
+      {userPosition && (() => {
+        const snap =
+          tripActive && route?.polyline?.length >= 2
+            ? sliceRemainingPolyline(userPosition, route.polyline, 0)
+            : null;
+        const displayLat = snap?.snappedPoint ? snap.snappedPoint.lat : userPosition.lat;
+        const displayLng = snap?.snappedPoint ? snap.snappedPoint.lng : userPosition.lng;
+        const rawHeading =
+          typeof userPosition.heading === 'number' && !Number.isNaN(userPosition.heading)
+            ? userPosition.heading
+            : null;
+        const carHeading =
+          rawHeading !== null && (userPosition.speedKmh ?? 0) >= 5
+            ? rawHeading
+            : snap?.segmentHeading ?? rawHeading ?? 0;
+
+        return (
+          <>
+            <Circle
+              center={[displayLat, displayLng]}
+              radius={Math.min(userPosition.accuracy || 35, 120)}
+              pathOptions={{ color: '#38bdf8', fillColor: '#38bdf8', fillOpacity: 0.14, weight: 1 }}
+            />
+            <Marker
+              position={[displayLat, displayLng]}
+              icon={
+                tripActive
+                  ? createUserCarIcon(carHeading + (bearing || 0))
+                  : userGpsIcon
+              }
+            >
+              <Popup>
+                <strong>Tu ubicación GPS</strong>
+                <br />
+                Velocidad: {userPosition.speedKmh ?? 0} km/h
+              </Popup>
+            </Marker>
+          </>
+        );
+      })()}
 
       {/* Origen, Destino y ruta OSRM (arrastrables para ajuste exacto) */}
       {origin && (
@@ -808,11 +860,47 @@ export default function RadarMap({
           }
         >
           <Popup>
-            <strong>Punto de llegada</strong>
-            <br />
-            {destination.label}
-            <br />
-            <small>Arrastra la banderita para ubicar el punto exacto</small>
+            <div className="radar-popup">
+              <strong>Punto de llegada</strong>
+              <p className="popup-desc" style={{ margin: '4px 0' }}>{destination.label}</p>
+              <small style={{ display: 'block', marginBottom: '6px' }}>
+                Arrastra la banderita para ubicar el punto exacto
+              </small>
+              <div className="popup-actions" style={{ flexWrap: 'wrap' }}>
+                <a
+                  className="btn-confirm-popup"
+                  href={`https://wa.me/?text=${encodeURIComponent(
+                    `📍 ${destination.label}\n\nRadar Perú:\n${window.location.origin}/?lat=${Number(destination.lat).toFixed(6)}&lng=${Number(destination.lng).toFixed(6)}&label=${encodeURIComponent(destination.label || 'Ubicación')}\n\nGoogle Maps:\nhttps://www.google.com/maps/search/?api=1&query=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}\n\nWaze:\nhttps://waze.com/ul?ll=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}&navigate=yes`
+                  )}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  WhatsApp
+                </a>
+                <a
+                  className="btn-photo-popup"
+                  href={`https://www.google.com/maps/search/?api=1&query=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Maps
+                </a>
+                <a
+                  className="btn-photo-popup"
+                  href={`https://waze.com/ul?ll=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}&navigate=yes`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Waze
+                </a>
+                <a
+                  className="btn-photo-popup"
+                  href={`geo:${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}?q=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}(${encodeURIComponent(destination.label || 'Ubicación')})`}
+                >
+                  Otra app
+                </a>
+              </div>
+            </div>
           </Popup>
         </Marker>
       )}
@@ -847,7 +935,7 @@ export default function RadarMap({
             order="front"
             orderKey={`outline-${selectedRouteIdx}-${routeAlternatives.length}`}
             positions={route.polyline}
-            pathOptions={{ color: '#1e3a8a', weight: 10, opacity: 0.95 }}
+            pathOptions={{ color: '#1e3a8a', weight: 8.5, opacity: 0.88, lineCap: 'round', lineJoin: 'round' }}
           />
           <OrderedPolyline
             order="front"
@@ -855,8 +943,10 @@ export default function RadarMap({
             positions={route.polyline}
             pathOptions={{
               color: route.travelMode === 'walking' ? '#0ea5e9' : '#3b82f6',
-              weight: 6.5,
-              opacity: 1,
+              weight: 5.5,
+              opacity: 0.96,
+              lineCap: 'round',
+              lineJoin: 'round',
               dashArray: route.travelMode === 'walking' ? '4 8' : undefined,
             }}
           />

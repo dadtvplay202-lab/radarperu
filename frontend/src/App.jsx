@@ -54,7 +54,9 @@ import {
   fetchSyncProfile,
   fetchTrafficIncidents,
   fetchTrafficStatus,
+  isExternalMapLink,
   reportRemovedRadar,
+  resolveExternalMapLink,
   saveLearnedRoute,
   saveRoute,
   saveSyncProfile,
@@ -114,6 +116,12 @@ import {
   requestCameraPermission,
   requestGpsPermission,
 } from './services/permissions';
+import {
+  notifyIfBackground,
+  startBackgroundSession,
+  stopBackgroundSession,
+  updateBackgroundStatus,
+} from './services/backgroundKeepAlive';
 import {
   formatApproachVoice,
   formatStepForVoice,
@@ -190,6 +198,21 @@ export default function App() {
     };
   }, []);
   const [userPosition, setUserPosition] = useState(null);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const lastTilePrefetchRef = useRef(0);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
   const watchIdRef = useRef(null);
   const gpsHoldTimerRef = useRef(null);
   const gpsHoldFiredRef = useRef(false);
@@ -233,6 +256,55 @@ export default function App() {
   const [mapPickTarget, setMapPickTarget] = useState(null);
 
   const [route, setRoute] = useState(null);
+
+  // Precargar tiles de OpenStreetMap en caché del Service Worker para zonas sin señal
+  useEffect(() => {
+    if (!isOnline || !('serviceWorker' in navigator)) return;
+    const sw = navigator.serviceWorker.controller;
+    if (!sw) return;
+
+    const toTile = (lat, lng, z) => {
+      const n = 2 ** z;
+      const x = Math.floor(((lng + 180) / 360) * n);
+      const latRad = (lat * Math.PI) / 180;
+      const y = Math.floor(
+        ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n
+      );
+      return { x, y };
+    };
+
+    const urls = new Set();
+
+    if (route?.polyline?.length >= 2) {
+      const pts = route.polyline;
+      const step = Math.max(1, Math.floor(pts.length / 26));
+      for (let i = 0; i < pts.length; i += step) {
+        const [lat, lng] = pts[i];
+        const t15 = toTile(lat, lng, 15);
+        const t17 = toTile(lat, lng, 17);
+        urls.add(`https://tile.openstreetmap.org/15/${t15.x}/${t15.y}.png`);
+        urls.add(`https://tile.openstreetmap.org/17/${t17.x}/${t17.y}.png`);
+        urls.add(`https://tile.openstreetmap.org/17/${t17.x + 1}/${t17.y}.png`);
+        urls.add(`https://tile.openstreetmap.org/17/${t17.x - 1}/${t17.y}.png`);
+      }
+    } else if (userPosition?.lat != null && userPosition?.lng != null) {
+      const now = Date.now();
+      if (now - lastTilePrefetchRef.current < 45000) return;
+      lastTilePrefetchRef.current = now;
+      for (const z of [15, 17]) {
+        const base = toTile(userPosition.lat, userPosition.lng, z);
+        for (let dx = -1; dx <= 1; dx += 1) {
+          for (let dy = -1; dy <= 1; dy += 1) {
+            urls.add(`https://tile.openstreetmap.org/${z}/${base.x + dx}/${base.y + dy}.png`);
+          }
+        }
+      }
+    }
+
+    if (urls.size > 0) {
+      sw.postMessage({ type: 'PREFETCH_TILES', urls: Array.from(urls) });
+    }
+  }, [isOnline, route, userPosition]);
   const [routeAlternatives, setRouteAlternatives] = useState([]);
   const [selectedRouteIdx, setSelectedRouteIdx] = useState(0);
   const [travelMode, setTravelMode] = useState('driving'); // 'driving' | 'bus' | 'walking'
@@ -837,7 +909,56 @@ export default function App() {
     showToast('Permisos actualizados');
   };
 
-  // Detectar si abrieron un enlace de ubicación compartida (?lat=...&lng=...)
+  const handleSharePlace = useCallback(
+    async (place, mode = 'auto') => {
+      if (!place || place.lat == null || place.lng == null) return;
+      const lat = Number(place.lat);
+      const lng = Number(place.lng);
+      const latStr = lat.toFixed(6);
+      const lngStr = lng.toFixed(6);
+      const label = place.label || `Ubicación (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+      const shareUrl = `${window.location.origin}/?lat=${latStr}&lng=${lngStr}&label=${encodeURIComponent(label)}`;
+      const gmapsUrl = `https://www.google.com/maps/search/?api=1&query=${latStr},${lngStr}`;
+      const wazeUrl = `https://waze.com/ul?ll=${latStr},${lngStr}&navigate=yes`;
+      const waText = `📍 ${label}\n\nRadar Perú:\n${shareUrl}\n\nGoogle Maps:\n${gmapsUrl}\n\nWaze:\n${wazeUrl}`;
+
+      if (mode === 'whatsapp') {
+        window.open(
+          `https://wa.me/?text=${encodeURIComponent(waText)}`,
+          '_blank',
+          'noopener,noreferrer'
+        );
+        return;
+      }
+
+      if (mode !== 'copy' && typeof navigator !== 'undefined' && navigator.share) {
+        try {
+          await navigator.share({
+            title: `Radar Perú — ${label}`,
+            text: `📍 ${label}\nGoogle Maps: ${gmapsUrl}\nWaze: ${wazeUrl}`,
+            url: shareUrl,
+          });
+          return;
+        } catch (err) {
+          if (err?.name === 'AbortError') return;
+        }
+      }
+
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(waText);
+          showToast('🔗 Enlaces copiados (Radar Perú, Maps y Waze)');
+          return;
+        }
+      } catch {
+        // Fallback abajo
+      }
+      window.prompt('Copia este texto para compartir:', waText);
+    },
+    [showToast]
+  );
+
+  // Detectar si abrieron un enlace compartido (?lat=&lng= o Share Target de Google Maps / Waze)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const lat = parseFloat(params.get('lat'));
@@ -846,14 +967,55 @@ export default function App() {
       const shared = {
         lat,
         lng,
-        label: `Ubicación compartida (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+        label: params.get('label') || `Ubicación compartida (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
       };
       setDestination(shared);
       setDestQuery(shared.label);
       setPreviewPlace(shared);
       setFollowGps(false);
       showToast('Ubicación compartida cargada en el mapa');
+      return;
     }
+
+    const sharedRaw = [
+      params.get('share_url'),
+      params.get('share_text'),
+      params.get('link'),
+      params.get('url'),
+      params.get('q'),
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+
+    if (!sharedRaw || !isExternalMapLink(sharedRaw)) return;
+
+    const shareTitle = (params.get('share_title') || '').trim();
+    showToast('Abriendo ubicación de Maps / Waze...');
+    resolveExternalMapLink(sharedRaw)
+      .then((resolved) => {
+        const place = {
+          lat: resolved.lat,
+          lng: resolved.lng,
+          label:
+            resolved.label && !resolved.label.startsWith('Ubicación de ')
+              ? resolved.label
+              : shareTitle || resolved.label,
+        };
+        setDestination(place);
+        setDestQuery(place.label);
+        setPreviewPlace(place);
+        setFollowGps(false);
+        showToast(
+          `📍 ${resolved.provider === 'waze' ? 'Waze' : 'Google Maps'}: ${place.label}`
+        );
+        if (window.history?.replaceState) {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      })
+      .catch((err) => {
+        showToast(err?.message || 'No se pudo leer el enlace de Maps / Waze');
+      });
   }, [showToast]);
 
   // Mostrar cámaras/peajes progresivamente al ampliar el mapa o cuando la ruta pasa por ahí
@@ -1013,6 +1175,16 @@ export default function App() {
 
   const activeSpeedLimit = useMemo(() => {
     const position = userPosition || origin;
+    if (position && speedCorrections.length > 0 && !roadSpeedInfo) {
+      const nearCorrections = speedCorrections.filter(
+        (c) => haversineMeters(position.lat, position.lng, c.lat, c.lng) <= 150
+      );
+      if (nearCorrections.some((c) => c.school && haversineMeters(position.lat, position.lng, c.lat, c.lng) <= 80)) {
+        return 30;
+      }
+      const nearRoadCorrection = nearCorrections.find((c) => !c.school);
+      if (nearRoadCorrection?.speedLimit) return nearRoadCorrection.speedLimit;
+    }
     if (position && roadSpeedInfo) {
       const hasGeom = Array.isArray(roadSpeedInfo.geometry) && roadSpeedInfo.geometry.length >= 2;
       const distFromLookup = roadSpeedInfo.lookupPosition
@@ -1139,6 +1311,11 @@ export default function App() {
         `Atención, ${typePrefix}: ${upcomingRadar.title} a ${upcomingRadar.distanceMeters} metros.${limitText}`,
         { interrupt: true }
       );
+      notifyIfBackground(
+        `⚠️ ${typePrefix} a ${upcomingRadar.distanceMeters} m`,
+        `${upcomingRadar.title}${limitText}`,
+        'radarperu-radar'
+      );
     }
   }, [upcomingRadar, nearestRadar, voiceAlerts]);
 
@@ -1195,6 +1372,11 @@ export default function App() {
         `Atención, ${label} en tu ruta a ${upcomingTraffic.distanceMeters} metros.`,
         { interrupt: false }
       );
+      notifyIfBackground(
+        `🚧 ${label} a ${upcomingTraffic.distanceMeters} m`,
+        upcomingTraffic.road_name || upcomingTraffic.description || 'Precaución en tu ruta',
+        'radarperu-traffic'
+      );
     }
   }, [upcomingTraffic, route, voiceAlerts]);
 
@@ -1214,6 +1396,11 @@ export default function App() {
     if (voiceAlerts) {
       speakSpanish(
         `Exceso de velocidad. El límite permitido es ${activeSpeedLimit} kilómetros por hora.`
+      );
+      notifyIfBackground(
+        `🚨 Exceso de velocidad (${speedKmh} km/h)`,
+        `Reduce la velocidad al límite permitido de ${activeSpeedLimit} km/h.`,
+        'radarperu-speed'
       );
     }
   }, [gpsActive, userPosition, activeSpeedLimit, voiceAlerts]);
@@ -1460,18 +1647,34 @@ export default function App() {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
       }
+      stopBackgroundSession();
       setGpsActive(false);
       setTripActive(false);
       showToast('Navegación GPS pausada');
       return;
     }
 
-    startGpsWatch();
+    if (startGpsWatch()) {
+      startBackgroundSession({
+        subtitle: 'GPS y alertas de radar activos',
+        onStop: () => {
+          if (watchIdRef.current !== null) {
+            navigator.geolocation.clearWatch(watchIdRef.current);
+            watchIdRef.current = null;
+          }
+          stopBackgroundSession();
+          setGpsActive(false);
+          setTripActive(false);
+        },
+      });
+    }
   };
 
   const handleCenterGps = () => {
     if (!gpsActive) {
-      startGpsWatch();
+      if (startGpsWatch()) {
+        startBackgroundSession({ subtitle: 'GPS y alertas de radar activos' });
+      }
       return;
     }
     setFollowGps(true);
@@ -1512,6 +1715,15 @@ export default function App() {
   const handleStartTrip = () => {
     if (!route) return;
     if (!startGpsWatch()) return;
+    startBackgroundSession({
+      subtitle: destination?.label
+        ? `En ruta hacia ${destination.label}`
+        : 'Viaje en curso • Alertas activas',
+      onStop: () => {
+        stopBackgroundSession();
+        setTripActive(false);
+      },
+    });
     tripTraceRef.current = {
       points: userPosition ? [[userPosition.lat, userPosition.lng]] : [],
       startedAt: Date.now(),
@@ -1536,8 +1748,18 @@ export default function App() {
     showToast('Viaje en pausa');
   };
 
+  // Actualizar estado en pantalla bloqueada (Media Session) mientras el GPS está activo
+  useEffect(() => {
+    if (!gpsActive) return;
+    const spd = userPosition?.speedKmh ?? 0;
+    const lim = activeSpeedLimit > 0 ? ` • Máx ${activeSpeedLimit} km/h` : '';
+    const suffix = tripActive && destination?.label ? ` • ${destination.label}` : '';
+    updateBackgroundStatus(`${spd} km/h${lim}${suffix}`);
+  }, [gpsActive, tripActive, userPosition?.speedKmh, activeSpeedLimit, destination?.label]);
+
   useEffect(() => {
     return () => {
+      stopBackgroundSession();
       if (watchIdRef.current !== null) {
         navigator.geolocation.clearWatch(watchIdRef.current);
       }
@@ -1992,6 +2214,23 @@ export default function App() {
       if (explicit) setRouteError('');
 
       try {
+        if (isExternalMapLink(q)) {
+          const resolved = await resolveExternalMapLink(q);
+          if (seq !== searchSeqRef.current) return;
+          const place = {
+            lat: resolved.lat,
+            lng: resolved.lng,
+            label: resolved.label,
+            note: resolved.provider === 'waze' ? 'Enlace de Waze' : 'Enlace de Google Maps',
+          };
+          if (target === 'origin') {
+            setOriginResults([place]);
+          } else {
+            setDestResults([place]);
+          }
+          return [place];
+        }
+
         const remote = await searchPlacesPeru(q, searchBiasRef.current);
         if (seq !== searchSeqRef.current) return; // llegó una búsqueda más nueva
 
@@ -3134,6 +3373,73 @@ export default function App() {
                 <span>Usar mi ubicación GPS como salida</span>
               </button>
             )}
+
+            <button
+              type="button"
+              className="use-gps-link"
+              onClick={async () => {
+                let raw = '';
+                try {
+                  if (navigator.clipboard?.readText) {
+                    raw = (await navigator.clipboard.readText()) || '';
+                  }
+                } catch {
+                  raw = '';
+                }
+                if (!raw || !isExternalMapLink(raw)) {
+                  raw =
+                    window.prompt(
+                      'Pega el enlace de Google Maps o Waze (ej. https://maps.app.goo.gl/... o https://waze.com/ul/...):',
+                      raw
+                    ) || '';
+                }
+                if (!raw.trim()) return;
+                showToast('Abriendo ubicación de Maps / Waze...');
+                try {
+                  const resolved = await resolveExternalMapLink(raw);
+                  const place = {
+                    lat: resolved.lat,
+                    lng: resolved.lng,
+                    label: resolved.label,
+                  };
+                  handleSelectDestination(place);
+                  showToast(
+                    `📍 Destino cargado desde ${resolved.provider === 'waze' ? 'Waze' : 'Google Maps'}`
+                  );
+                } catch (err) {
+                  showToast(err?.message || 'No se pudo abrir ese enlace');
+                }
+              }}
+            >
+              <MapPin size={13} />
+              <span>Abrir enlace de Google Maps / Waze</span>
+            </button>
+
+            {destination && (
+              <div className="share-place-row">
+                <button
+                  type="button"
+                  className="btn-share-chip wa"
+                  onClick={() => handleSharePlace(destination, 'whatsapp')}
+                >
+                  WhatsApp
+                </button>
+                <button
+                  type="button"
+                  className="btn-share-chip"
+                  onClick={() => handleSharePlace(destination, 'copy')}
+                >
+                  Copiar link
+                </button>
+                <button
+                  type="button"
+                  className="btn-share-chip"
+                  onClick={() => handleSharePlace(destination, 'auto')}
+                >
+                  Compartir
+                </button>
+              </div>
+            )}
           </div>
 
           {routeError && <p className="error-text">{routeError}</p>}
@@ -3701,7 +4007,7 @@ export default function App() {
           onBearingChange={setBearing}
           onZoomChange={setMapZoom}
           onMapClick={handleMapClick}
-          showTrafficLayer={showTrafficLayer}
+          showTrafficLayer={showTrafficLayer && isOnline}
           showFuelLayer={showFuelLayer}
           showParkingLayer={showParkingLayer}
           showAssistanceLayer={showAssistanceLayer}
@@ -3724,6 +4030,7 @@ export default function App() {
 
         <NavigationHud
           onGetDirections={destination && destQuery === destination.label && !route ? handleGetDirections : null}
+          onShareDestination={destination ? (mode) => handleSharePlace(destination, mode) : null}
           calculatingDirections={calculatingDirections}
           directionsError={routeError}
           gpsActive={gpsActive}
@@ -3934,6 +4241,13 @@ export default function App() {
           </div>
         )}
 
+        {!isOnline && (
+          <div className="offline-map-pill" role="status">
+            <span className="offline-dot" />
+            <span>Sin señal • GPS y mapa en caché activos</span>
+          </div>
+        )}
+
         {isRecordingVoice && (
           <button
             type="button"
@@ -3992,6 +4306,7 @@ export default function App() {
           onSubmitAssistance={handleCreateAssistance}
           speedCorrections={speedCorrections}
           onSaveSpeedCorrection={saveSpeedCorrection}
+          currentRoadInfo={roadSpeedInfo}
         />
       )}
 

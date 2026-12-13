@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Compass, Navigation, OctagonAlert, X } from 'lucide-react';
+import { AlertTriangle, Compass, Navigation, OctagonAlert, Share2, X } from 'lucide-react';
 import { formatDistance, formatDuration } from '../services/navigation';
 import { VOICE_STARTED_EVENT } from '../services/voice';
 
@@ -113,6 +113,7 @@ export default function NavigationHud({
   route,
   tripActive = false,
   onGetDirections,
+  onShareDestination,
   calculatingDirections,
   directionsError,
   onStartTrip,
@@ -128,9 +129,18 @@ export default function NavigationHud({
 
   useEffect(() => {
     let hideTimer;
+    const WARNING_VOICE_RE =
+      /exceso de velocidad|l[ií]mite permitido|c[aá]mara|radar|control policial|punto de control|v[ií]a cerrada|accidente|obra en la v[ií]a|veh[ií]culo averiado|congesti[oó]n|desv[ií]o/i;
+
     function showSpokenMessage(event) {
+      const text = String(event.detail || '');
+      if (WARNING_VOICE_RE.test(text)) {
+        clearTimeout(hideTimer);
+        setSpokenMessage('');
+        return;
+      }
       clearTimeout(hideTimer);
-      setSpokenMessage(event.detail);
+      setSpokenMessage(text);
       hideTimer = setTimeout(() => setSpokenMessage(''), 10_000);
     }
 
@@ -211,7 +221,7 @@ export default function NavigationHud({
         </div>
       )}
 
-      {spokenMessage && (
+      {spokenMessage && !isSpeeding && !showControlCard && !trafficAlert && (
         <SwipeDismissBar onDismiss={() => setSpokenMessage('')}>
           <div className="hud-instruction">{spokenMessage}</div>
         </SwipeDismissBar>
@@ -275,11 +285,32 @@ export default function NavigationHud({
       )}
 
       {onGetDirections && (
-        <div className="hud-trip-cta">
+        <div className="hud-trip-cta hud-trip-cta-row">
           <button type="button" className="btn-hud-start-trip" onClick={onGetDirections} disabled={calculatingDirections}>
             <Navigation size={16} />
             <span>{calculatingDirections ? 'Calculando…' : 'Cómo llegar'}</span>
           </button>
+          {onShareDestination && (
+            <>
+              <button
+                type="button"
+                className="btn-hud-share"
+                onClick={() => onShareDestination('whatsapp')}
+                title="Enviar ubicación por WhatsApp"
+              >
+                <span>WhatsApp</span>
+              </button>
+              <button
+                type="button"
+                className="btn-hud-share secondary"
+                onClick={() => onShareDestination('auto')}
+                title="Compartir o copiar enlace"
+              >
+                <Share2 size={15} />
+                <span>Compartir</span>
+              </button>
+            </>
+          )}
           {directionsError && <p role="alert" className="hud-route-bar">{directionsError}</p>}
         </div>
       )}

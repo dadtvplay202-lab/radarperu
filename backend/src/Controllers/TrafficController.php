@@ -418,4 +418,159 @@ final class TrafficController
         echo $png;
         exit;
     }
+
+    /**
+     * Resuelve enlaces compartidos de Google Maps y Waze (incluyendo enlaces cortos
+     * maps.app.goo.gl, goo.gl/maps, waze.com/ul, ul.waze.com) y extrae lat/lng + nombre.
+     */
+    public function resolveMapLink(): void
+    {
+        $raw = trim((string) ($_GET['url'] ?? $_GET['text'] ?? ''));
+        if ($raw === '') {
+            Http::error('Enlace de mapa requerido.', 422);
+        }
+
+        // Extraer primera URL http(s) si viene pegado con texto de WhatsApp
+        if (preg_match('#https?://[^\s<>"]+#i', $raw, $m) === 1) {
+            $url = rtrim($m[0], '.,;)');
+        } else {
+            $url = $raw;
+        }
+
+        $parsed = parse_url($url);
+        $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
+        $host = strtolower((string) ($parsed['host'] ?? ''));
+        $allowedHosts = [
+            'maps.app.goo.gl',
+            'goo.gl',
+            'maps.google.com',
+            'www.google.com',
+            'google.com',
+            'www.google.com.pe',
+            'google.com.pe',
+            'waze.com',
+            'www.waze.com',
+            'ul.waze.com',
+            'maps.apple.com',
+        ];
+        if (!in_array($scheme, ['http', 'https'], true) || !in_array($host, $allowedHosts, true)) {
+            Http::error('Solo se permiten enlaces de Google Maps o Waze.', 422);
+        }
+
+        $provider = str_contains($host, 'waze') ? 'waze' : 'google_maps';
+
+        // 1. Intentar extraer coordenadas directamente de la URL recibida
+        $direct = $this->extractCoordsFromMapText($url);
+        if ($direct !== null) {
+            Http::json([
+                'ok' => true,
+                'lat' => $direct['lat'],
+                'lng' => $direct['lng'],
+                'label' => $direct['label'] ?: ($provider === 'waze' ? 'Ubicación de Waze' : 'Ubicación de Google Maps'),
+                'provider' => $provider,
+                'resolved_url' => $url,
+            ]);
+        }
+
+        // 2. Seguir redirecciones de enlaces cortos (maps.app.goo.gl, waze.com/ul/h...)
+        $effectiveUrl = $url;
+        $body = '';
+        if (function_exists('curl_init')) {
+            $ch = curl_init($url);
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_MAXREDIRS => 6,
+                CURLOPT_TIMEOUT => 7,
+                CURLOPT_SSL_VERIFYPEER => true,
+                CURLOPT_USERAGENT => 'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+                CURLOPT_HTTPHEADER => ['Accept-Language: es-PE,es;q=0.9'],
+            ]);
+            $res = curl_exec($ch);
+            $eff = curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
+            curl_close($ch);
+            if (is_string($eff) && $eff !== '') {
+                $effectiveUrl = $eff;
+            }
+            if (is_string($res)) {
+                $body = substr($res, 0, 200000);
+            }
+        } else {
+            $ctx = stream_context_create([
+                'http' => [
+                    'timeout' => 7,
+                    'follow_location' => 1,
+                    'max_redirects' => 6,
+                    'header' => "User-Agent: Mozilla/5.0\r\nAccept-Language: es-PE,es;q=0.9\r\n",
+                ],
+            ]);
+            $res = @file_get_contents($url, false, $ctx);
+            if (is_string($res)) {
+                $body = substr($res, 0, 200000);
+            }
+        }
+
+        $fromFinal = $this->extractCoordsFromMapText($effectiveUrl);
+        if ($fromFinal === null && $body !== '') {
+            $fromFinal = $this->extractCoordsFromMapText($body);
+        }
+
+        if ($fromFinal === null) {
+            Http::error('No se encontraron coordenadas en ese enlace. Prueba copiando el enlace completo o la ubicación exacta.', 404, [
+                'resolved_url' => $effectiveUrl,
+            ]);
+        }
+
+        $label = $fromFinal['label'];
+        if ($label === '' && $body !== '') {
+            if (preg_match('/<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']/i', $body, $tm) === 1) {
+                $label = trim(html_entity_decode($tm[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            } elseif (preg_match('/<title[^>]*>([^<]+)<\/title>/i', $body, $tm) === 1) {
+                $label = trim(html_entity_decode($tm[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            }
+            $label = preg_replace('/\s*[-–|·]\s*(Google Maps|Waze).*$/i', '', $label);
+            $label = trim((string) $label);
+            if (in_array(strtolower($label), ['google maps', 'waze', 'drive there with waze', ''], true)) {
+                $label = '';
+            }
+        }
+
+        Http::json([
+            'ok' => true,
+            'lat' => $fromFinal['lat'],
+            'lng' => $fromFinal['lng'],
+            'label' => $label !== '' ? mb_substr($label, 0, 140) : ($provider === 'waze' ? 'Ubicación de Waze' : 'Ubicación de Google Maps'),
+            'provider' => $provider,
+            'resolved_url' => $effectiveUrl,
+        ]);
+    }
+
+    private function extractCoordsFromMapText(string $text): ?array
+    {
+        $decoded = urldecode($text);
+        $label = '';
+        if (preg_match('#/maps/place/([^/@?]+)#i', $decoded, $lm) === 1) {
+            $label = trim(str_replace('+', ' ', $lm[1]));
+        }
+
+        $patterns = [
+            '/!3d(-?\d{1,2}\.\d{3,})!4d(-?\d{1,3}\.\d{3,})/',
+            '/@(-?\d{1,2}\.\d{3,}),(-?\d{1,3}\.\d{3,})/',
+            '/[?&](?:q|query|ll|destination|daddr|center)=(?:loc:)?(-?\d{1,2}\.\d{3,})[,\s]+(-?\d{1,3}\.\d{3,})/i',
+            '/to=ll\.(-?\d{1,2}\.\d{3,})[,\s]+(-?\d{1,3}\.\d{3,})/i',
+            '/"latLng"\s*:\s*\{\s*"lat"\s*:\s*(-?\d{1,2}\.\d{3,})\s*,\s*"lng"\s*:\s*(-?\d{1,3}\.\d{3,})/i',
+            '/"lat"\s*:\s*(-?\d{1,2}\.\d{3,})\s*,\s*"(?:lng|lon)"\s*:\s*(-?\d{1,3}\.\d{3,})/i',
+        ];
+
+        foreach ($patterns as $pat) {
+            if (preg_match($pat, $decoded, $m) === 1) {
+                $lat = (float) $m[1];
+                $lng = (float) $m[2];
+                if ($lat >= -90 && $lat <= 90 && $lng >= -180 && $lng <= 180 && !($lat == 0.0 && $lng == 0.0)) {
+                    return ['lat' => $lat, 'lng' => $lng, 'label' => $label];
+                }
+            }
+        }
+        return null;
+    }
 }
