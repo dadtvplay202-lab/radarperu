@@ -63,6 +63,7 @@ import {
   submitVoiceReport,
   updateFuelPrices,
   updateParkingAvailability,
+  updateRoadsideService,
   updatePlaceLocation,
   updateRadarLocation,
   updateTrafficIncidentLocation,
@@ -88,6 +89,7 @@ import {
   summarizeRouteAlerts,
 } from './services/navigation';
 import { describeSearchHint, fetchNearbyOsmPlaces, searchPlacesPeru } from './services/geocoder';
+import { resolveTollAssistance } from './services/tollConcessions';
 import {
   addRecentPlace,
   addVisitToTimeline,
@@ -278,6 +280,9 @@ export default function App() {
   const lastOsmFuelPosRef = useRef(null);
   const lastOsmParkingPosRef = useRef(null);
   const [roadsideServices, setRoadsideServices] = useState([]);
+  const [osmRoadsideServices, setOsmRoadsideServices] = useState([]);
+  const [loadingOsmAssistance, setLoadingOsmAssistance] = useState(false);
+  const lastOsmAssistancePosRef = useRef(null);
   const [showFuelLayer, setShowFuelLayer] = useState(false);
   const [showParkingLayer, setShowParkingLayer] = useState(false);
   const [showAssistanceLayer, setShowAssistanceLayer] = useState(false);
@@ -2295,24 +2300,108 @@ export default function App() {
     showToast('Servicio de asistencia confirmado');
   };
 
+  const handleUpdateAssistance = async (id, payload) => {
+    await updateRoadsideService(id, { ...payload, email: gmailAccount?.email || null });
+    await loadFuelAndParking();
+    showToast('🆘 Datos del servicio actualizados');
+  };
+
+  useEffect(() => {
+    const ref = userPosition || origin;
+    if (!ref && !showAssistanceLayer) return;
+    const target = ref || LIMA_CENTER;
+    const prev = lastOsmAssistancePosRef.current;
+    if (prev && haversineMeters(prev.lat, prev.lng, target.lat, target.lng) < 2500) return;
+
+    let cancelled = false;
+    setLoadingOsmAssistance(true);
+    fetchNearbyOsmPlaces(target.lat, target.lng, 'assistance', 12000)
+      .then((items) => {
+        if (!cancelled && Array.isArray(items) && items.length > 0) {
+          lastOsmAssistancePosRef.current = { lat: target.lat, lng: target.lng };
+          setOsmRoadsideServices(items);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingOsmAssistance(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userPosition?.lat, userPosition?.lng, origin?.lat, origin?.lng, showAssistanceLayer]);
+
+  const allRoadsideServices = useMemo(() => {
+    const merged = [];
+    for (const svc of roadsideServices) {
+      const dup = merged.some(
+        (m) =>
+          m.name === svc.name &&
+          haversineMeters(
+            Number(m.latitude),
+            Number(m.longitude),
+            Number(svc.latitude),
+            Number(svc.longitude)
+          ) < 30
+      );
+      if (!dup) merged.push(svc);
+    }
+    for (const osm of osmRoadsideServices) {
+      const dup = merged.some(
+        (m) =>
+          haversineMeters(
+            Number(m.latitude),
+            Number(m.longitude),
+            Number(osm.latitude),
+            Number(osm.longitude)
+          ) < 60
+      );
+      if (!dup) merged.push(osm);
+    }
+    return merged;
+  }, [roadsideServices, osmRoadsideServices]);
+
   const filteredRoadsideServices = useMemo(
     () =>
       assistanceFilter === 'all'
-        ? roadsideServices
-        : roadsideServices.filter((s) => s.service_type === assistanceFilter),
-    [roadsideServices, assistanceFilter]
+        ? allRoadsideServices
+        : allRoadsideServices.filter((s) => s.service_type === assistanceFilter),
+    [allRoadsideServices, assistanceFilter]
   );
 
-  const nearbyAssistanceList = useMemo(() => {
+  const nearbyAssistanceAll = useMemo(() => {
     const ref = userPosition || origin || LIMA_CENTER;
-    return [...filteredRoadsideServices]
+    const ranked = filteredRoadsideServices
       .map((svc) => ({
         ...svc,
         distM: haversineMeters(ref.lat, ref.lng, Number(svc.latitude), Number(svc.longitude)),
       }))
-      .sort((a, b) => a.distM - b.distM)
-      .slice(0, 6);
+      .sort((a, b) => a.distM - b.distM);
+    const within25k = ranked.filter((svc) => svc.distM <= 25000);
+    return within25k.length > 0 ? within25k : ranked;
   }, [filteredRoadsideServices, userPosition, origin]);
+
+  const nearbyAssistanceList = useMemo(() => nearbyAssistanceAll.slice(0, 10), [nearbyAssistanceAll]);
+
+  const nearestTollAssistance = useMemo(() => {
+    const ref = userPosition || origin || LIMA_CENTER;
+    const tolls = radars.filter((r) => r.type === 'toll_booth');
+    if (!tolls.length) return null;
+    let best = null;
+    let bestDist = Infinity;
+    for (const t of tolls) {
+      const d = haversineMeters(ref.lat, ref.lng, Number(t.latitude), Number(t.longitude));
+      if (d < bestDist) {
+        bestDist = d;
+        best = t;
+      }
+    }
+    if (!best) return null;
+    return {
+      toll: best,
+      distM: bestDist,
+      concession: resolveTollAssistance(best),
+    };
+  }, [radars, userPosition, origin]);
 
   // Carga automática de grifos y estacionamientos reales cercanos vía OpenStreetMap (Perú y LATAM)
   useEffect(() => {
@@ -3303,7 +3392,7 @@ export default function App() {
               }}
             >
               <span aria-hidden="true">🆘</span>
-              <span>Auxilio ({roadsideServices.length})</span>
+              <span>Auxilio ({nearbyAssistanceAll.length})</span>
             </button>
 
             <button
@@ -3353,8 +3442,10 @@ export default function App() {
                         {st.price_regular ? ` • Reg. S/${Number(st.price_regular).toFixed(2)}` : ''}
                         {st.price_glp ? ` • GLP S/${Number(st.price_glp).toFixed(2)}` : ''}
                         {st.price_gnv ? ` • GNV S/${Number(st.price_gnv).toFixed(2)}` : ''}
-                        {!st.price_regular && !st.price_glp && !st.price_gnv && st.address
-                          ? ` • ${st.address}`
+                        {!st.price_regular && !st.price_glp && !st.price_gnv
+                          ? st.address
+                            ? ` • ${st.address}`
+                            : ' • Sin precio reportado'
                           : ''}
                       </small>
                     </div>
@@ -3424,12 +3515,54 @@ export default function App() {
 
           {showAssistanceLayer && (
             <div className="nearby-services-card assistance-card">
-              <strong>🆘 Asistencia vehicular rápida</strong>
+              <strong>
+                🆘 Asistencia vehicular cercana{loadingOsmAssistance ? ' (buscando...)' : ''}
+              </strong>
               <div className="emergency-pills">
                 <a href="tel:105">🚓 105 Policía</a>
+                <a href="tel:110">🛣️ 110 Carreteras</a>
                 <a href="tel:116">🚒 116 Bomberos</a>
                 <a href="tel:106">🚑 106 SAMU</a>
               </div>
+              {nearestTollAssistance && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    marginBottom: 8,
+                    padding: '8px 10px',
+                    borderRadius: 10,
+                    background: 'rgba(220, 38, 38, 0.12)',
+                    border: '1px solid rgba(248, 113, 113, 0.35)',
+                  }}
+                >
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#fca5a5' }}>
+                    🛣️ Grúa gratis del peaje más cercano ({formatDistance(nearestTollAssistance.distM)})
+                  </div>
+                  <div style={{ fontSize: 12, color: '#e2e8f0', marginTop: 2 }}>
+                    {nearestTollAssistance.toll.title} • {nearestTollAssistance.concession.name}
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                    {nearestTollAssistance.concession.phones.map((p) => (
+                      <a
+                        key={`nt-${p.tel}`}
+                        href={`tel:${p.tel}`}
+                        className="btn-nearby-call"
+                        style={{
+                          width: 'auto',
+                          padding: '4px 9px',
+                          fontSize: 12,
+                          textDecoration: 'none',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                      >
+                        📞 {p.label}
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="assistance-filter-row">
                 {[
                   { id: 'all', label: 'Todos' },
@@ -3579,7 +3712,10 @@ export default function App() {
           onUpdateFuelPrices={handleUpdateFuelPrices}
           onCreateFuel={handleCreateFuel}
           onUpdateParkingAvailability={handleUpdateParkingAvailability}
+          onCreateParking={handleCreateParking}
           onConfirmAssistance={handleConfirmAssistance}
+          onCreateAssistance={handleCreateAssistance}
+          onUpdateAssistance={handleUpdateAssistance}
           canEditPlaces={canMoveRadars}
           onMovePlace={handleMovePlace}
           onDeletePlace={handleDeleteServerPlace}

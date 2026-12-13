@@ -200,6 +200,8 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $placesController->storeAssistance();
 } elseif (preg_match('#^/api/places/assistance/(\d+)/confirm$#', $uriPath, $matches) === 1 && $method === 'POST') {
     $placesController->confirmAssistance((int) $matches[1]);
+} elseif (preg_match('#^/api/places/assistance/(\d+)/update$#', $uriPath, $matches) === 1 && $method === 'POST') {
+    $placesController->updateAssistance((int) $matches[1]);
 } elseif (preg_match('#^/api/places/(fuel|parking|assistance)/(\d+)/location$#', $uriPath, $matches) === 1 && $method === 'POST') {
     $placesController->updateLocation($matches[1], (int) $matches[2]);
 } elseif (preg_match('#^/api/places/(fuel|parking|assistance)/(\d+)/delete$#', $uriPath, $matches) === 1 && $method === 'POST') {

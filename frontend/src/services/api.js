@@ -457,6 +457,13 @@ export async function confirmRoadsideService(id) {
   });
 }
 
+export async function updateRoadsideService(id, payload) {
+  return request(`/places/assistance/${id}/update`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function updatePlaceLocation(kind, id, latitude, longitude, userEmail = '') {
   return request(`/places/${kind}/${id}/location`, {
     method: 'POST',

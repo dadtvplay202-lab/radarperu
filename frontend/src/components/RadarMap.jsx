@@ -13,6 +13,7 @@ import L from 'leaflet';
 import 'leaflet-rotate';
 import { computePolylineLengthMeters, formatDistance, formatDuration } from '../services/navigation';
 import { getTomTomTrafficConfig } from '../services/trafficTomTom';
+import { resolveTollAssistance } from '../services/tollConcessions';
 import PlacesMapLayers from './PlacesMapLayers';
 
 const RADAR_META = {
@@ -26,7 +27,7 @@ const RADAR_META = {
   speed_bump: { label: 'Rompemuelles / Bache', color: '#d97706', badge: '〰️' },
 };
 
-function TollRates({ description }) {
+function TollRates({ description, radar }) {
   const lines = String(description || '')
     .split('\n')
     .map((line) => line.trim())
@@ -41,6 +42,7 @@ function TollRates({ description }) {
         .filter(Boolean)
         .slice(0, 3)
     : [];
+  const concession = resolveTollAssistance(radar);
 
   return (
     <>
@@ -56,6 +58,56 @@ function TollRates({ description }) {
         ) : (
           <span className="toll-rates-empty">Tarifa oficial por confirmar</span>
         )}
+      </div>
+      <div
+        className="toll-rates"
+        style={{
+          marginTop: 8,
+          background: '#fef2f2',
+          borderColor: '#fecaca',
+        }}
+      >
+        <strong style={{ color: '#b91c1c' }}>
+          🚨 {concession.freeTow ? 'Grúa / Auxilio vial gratis 24h' : 'Emergencia vial 24h'}
+        </strong>
+        <div style={{ fontSize: 12, color: '#374151', marginTop: 2 }}>{concession.name}</div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+          {concession.phones.map((p) => (
+            <a
+              key={p.tel}
+              href={`tel:${p.tel}`}
+              className="btn-confirm-popup"
+              style={{
+                textDecoration: 'none',
+                background: '#dc2626',
+                color: '#fff',
+                fontSize: 12,
+                padding: '4px 8px',
+              }}
+            >
+              📞 {p.label}
+            </a>
+          ))}
+          {concession.whatsapp && (
+            <a
+              href={`https://wa.me/${concession.whatsapp}?text=${encodeURIComponent(
+                `Hola ${concession.name}, necesito auxilio vial / grúa cerca de ${radar?.title || 'la vía'}.`
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-photo-popup"
+              style={{
+                textDecoration: 'none',
+                background: '#16a34a',
+                color: '#fff',
+                fontSize: 12,
+                padding: '4px 8px',
+              }}
+            >
+              💬 WhatsApp
+            </a>
+          )}
+        </div>
       </div>
     </>
   );
@@ -623,7 +675,10 @@ export default function RadarMap({
   onUpdateFuelPrices,
   onCreateFuel,
   onUpdateParkingAvailability,
+  onCreateParking,
   onConfirmAssistance,
+  onCreateAssistance,
+  onUpdateAssistance,
   canEditPlaces = false,
   onMovePlace,
   onDeletePlace,
@@ -894,7 +949,7 @@ export default function RadarMap({
                   <p className="popup-limit">Límite: {radar.speed_limit_kmh} km/h</p>
                 )}
                 {radar.type === 'toll_booth' ? (
-                  <TollRates description={radar.description} />
+                  <TollRates description={radar.description} radar={radar} />
                 ) : (
                   radar.description && <p className="popup-desc">{radar.description}</p>
                 )}
@@ -973,7 +1028,10 @@ export default function RadarMap({
         onUpdateFuelPrices={onUpdateFuelPrices}
         onCreateFuel={onCreateFuel}
         onUpdateParkingAvailability={onUpdateParkingAvailability}
+        onCreateParking={onCreateParking}
         onConfirmAssistance={onConfirmAssistance}
+        onCreateAssistance={onCreateAssistance}
+        onUpdateAssistance={onUpdateAssistance}
         onNavigateToPlace={onNavigateToPlace}
       />
     </MapContainer>

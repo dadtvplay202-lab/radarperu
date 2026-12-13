@@ -628,23 +628,70 @@ function buildOsmAddress(tags) {
   return [[street, num].filter(Boolean).join(' '), district].filter(Boolean).join(', ');
 }
 
+function classifyAssistanceType(name, tags = {}) {
+  const txt = normalizeText(`${name || ''} ${tags.service || ''} ${tags.description || ''}`);
+  if (tags.shop === 'tyres' || /llanta|vulca|neumat|gomeria|parche/.test(txt)) return 'tire_shop';
+  if (/grua|remolque|auxilio/.test(txt)) return 'tow';
+  return 'mechanic';
+}
+
+function mapOsmAssistance(id, name, road, address, lat, lng, extra = {}) {
+  const serviceType = classifyAssistanceType(name, extra);
+  const rawPhone = extra.phone || extra['contact:phone'] || extra['contact:mobile'] || '';
+  const phone = String(rawPhone).split(';')[0].trim();
+  const rawWa = extra['contact:whatsapp'] || '';
+  const fallbackLabel =
+    serviceType === 'tire_shop'
+      ? 'Vulcanizadora / Llantas'
+      : serviceType === 'tow'
+        ? 'Grúa / Auxilio vial'
+        : 'Taller mecánico';
+  const finalName = name
+    ? road && !normalizeText(name).includes(normalizeText(road))
+      ? `${name} – ${road}`
+      : name
+    : road
+      ? `${fallbackLabel} – ${road}`
+      : fallbackLabel;
+
+  return {
+    id,
+    isOsm: true,
+    name: finalName,
+    service_type: serviceType,
+    phone: phone || null,
+    whatsapp: rawWa || (phone && /^\+?51\s*9|^9\d{8}/.test(phone.replace(/[^\d+]/g, '')) ? phone : null),
+    latitude: lat,
+    longitude: lng,
+    address: address || extra['addr:full'] || '',
+    schedule: extra.opening_hours || 'Horario según taller',
+    is_24h: extra.opening_hours === '24/7' ? 1 : 0,
+    notes: 'Ubicado en OpenStreetMap',
+    confirmations: 0,
+    verification_status: 'verified',
+    source: 'osm',
+  };
+}
+
 /**
- * Busca grifos ('fuel') o estacionamientos ('parking') reales alrededor de (lat, lng)
- * en OpenStreetMap (Nominatim viewbox + Overpass en paralelo) para todo Perú y LATAM.
+ * Busca grifos ('fuel'), estacionamientos ('parking') o talleres/auxilio ('assistance') reales
+ * alrededor de (lat, lng) en OpenStreetMap para todo Perú y LATAM.
  */
 export async function fetchNearbyOsmPlaces(lat, lng, kind = 'fuel', radiusMeters) {
   const latNum = Number(lat);
   const lngNum = Number(lng);
   if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) return [];
 
-  const radius = radiusMeters || (kind === 'fuel' ? 12000 : 7000);
+  const radius = radiusMeters || (kind === 'parking' ? 7000 : 12000);
   const cacheKey = `${latNum.toFixed(2)}|${lngNum.toFixed(2)}|${kind}`;
   const cached = OSM_PLACES_CACHE.get(cacheKey);
   if (cached && cached.data.length > 0 && Date.now() - cached.at < OSM_PLACES_TTL_MS) {
     return cached.data;
   }
 
+  const isAssistance = kind === 'assistance';
   const amenity = kind === 'parking' ? 'parking' : 'fuel';
+  const nomQuery = isAssistance ? 'car_repair' : amenity;
   const dLat = radius / 111320;
   const dLng = radius / (111320 * Math.max(0.2, Math.cos((latNum * Math.PI) / 180)));
   const north = (latNum + dLat).toFixed(5);
@@ -654,7 +701,7 @@ export async function fetchNearbyOsmPlaces(lat, lng, kind = 'fuel', radiusMeters
 
   const nominatimUrl =
     `https://nominatim.openstreetmap.org/search?format=json` +
-    `&q=${encodeURIComponent(amenity)}` +
+    `&q=${encodeURIComponent(nomQuery)}` +
     `&viewbox=${west},${north},${east},${south}&bounded=1` +
     `&limit=30&addressdetails=1&extratags=1&accept-language=es`;
 
@@ -665,7 +712,11 @@ export async function fetchNearbyOsmPlaces(lat, lng, kind = 'fuel', radiusMeters
       if (!Array.isArray(rows)) return [];
       const out = [];
       for (const r of rows) {
-        if (r.class !== 'amenity' || r.type !== amenity) continue;
+        if (isAssistance) {
+          if (r.class !== 'shop' || (r.type !== 'car_repair' && r.type !== 'tyres')) continue;
+        } else if (r.class !== 'amenity' || r.type !== amenity) {
+          continue;
+        }
         const elLat = Number(r.lat);
         const elLng = Number(r.lon);
         if (!Number.isFinite(elLat) || !Number.isFinite(elLng)) continue;
@@ -676,7 +727,19 @@ export async function fetchNearbyOsmPlaces(lat, lng, kind = 'fuel', radiusMeters
         const city = addrObj.city || addrObj.town || addrObj.village || addrObj.municipality || '';
         const address = [road, city].filter(Boolean).join(', ') || (r.display_name || '').split(',').slice(0, 3).join(', ').trim();
 
-        if (kind === 'fuel') {
+        if (isAssistance) {
+          out.push(
+            mapOsmAssistance(
+              `osm-aid-${r.osm_type || 'n'}-${r.osm_id || r.place_id}`,
+              r.name || '',
+              road,
+              address,
+              elLat,
+              elLng,
+              { ...extra, shop: r.type }
+            )
+          );
+        } else if (kind === 'fuel') {
           const brand = extra.brand || extra.operator || r.name || '';
           const rawName = r.name
             ? road
@@ -741,11 +804,15 @@ export async function fetchNearbyOsmPlaces(lat, lng, kind = 'fuel', radiusMeters
     })
     .catch(() => []);
 
-  const ql =
-    `[out:json][timeout:6];(` +
-    `node["amenity"="${amenity}"](${south},${west},${north},${east});` +
-    `way["amenity"="${amenity}"](${south},${west},${north},${east});` +
-    `);out center;`;
+  const ql = isAssistance
+    ? `[out:json][timeout:6];(` +
+      `node["shop"~"^(car_repair|tyres)$"](${south},${west},${north},${east});` +
+      `way["shop"~"^(car_repair|tyres)$"](${south},${west},${north},${east});` +
+      `);out center;`
+    : `[out:json][timeout:6];(` +
+      `node["amenity"="${amenity}"](${south},${west},${north},${east});` +
+      `way["amenity"="${amenity}"](${south},${west},${north},${east});` +
+      `);out center;`;
 
   const overpassPromise = Promise.any(
     OVERPASS_ENDPOINTS.map(async (endpoint) => {
@@ -774,7 +841,19 @@ export async function fetchNearbyOsmPlaces(lat, lng, kind = 'fuel', radiusMeters
         const tags = el.tags || {};
         if (kind === 'parking' && (tags.access === 'private' || tags.access === 'no')) continue;
         const address = buildOsmAddress(tags);
-        if (kind === 'fuel') {
+        if (isAssistance) {
+          out.push(
+            mapOsmAssistance(
+              `osm-aid-${el.type}-${el.id}`,
+              tags.name || '',
+              tags['addr:street'] || '',
+              address,
+              elLat,
+              elLng,
+              tags
+            )
+          );
+        } else if (kind === 'fuel') {
           const brand = tags.brand || tags.operator || '';
           const rawName = tags.name || (brand ? `Grifo ${brand}` : 'Grifo / Estación de servicio');
           out.push({
@@ -835,6 +914,155 @@ export async function fetchNearbyOsmPlaces(lat, lng, kind = 'fuel', radiusMeters
   for (const item of combined) {
     const isDup = deduped.some(
       (d) => haversineMeters(d.latitude, d.longitude, item.latitude, item.longitude) < 60
+    );
+    if (!isDup) deduped.push(item);
+  }
+
+  if (deduped.length > 0) {
+    OSM_PLACES_CACHE.set(cacheKey, { at: Date.now(), data: deduped });
+  }
+  return deduped;
+}
+
+/**
+ * Busca grifos ('fuel') o estacionamientos ('parking') reales dentro del área visible
+ * exacta del mapa ({ south, west, north, east }), ideal al acercar o mover el mapa.
+ */
+export async function fetchOsmPlacesInBounds(bounds, kind = 'fuel') {
+  if (!bounds) return [];
+  const south = Number(bounds.south);
+  const west = Number(bounds.west);
+  const north = Number(bounds.north);
+  const east = Number(bounds.east);
+  if (![south, west, north, east].every(Number.isFinite)) return [];
+
+  const cacheKey = `bbox|${south.toFixed(2)}|${west.toFixed(2)}|${north.toFixed(2)}|${east.toFixed(2)}|${kind}`;
+  const cached = OSM_PLACES_CACHE.get(cacheKey);
+  if (cached && cached.data.length > 0 && Date.now() - cached.at < OSM_PLACES_TTL_MS) {
+    return cached.data;
+  }
+
+  const isAssistance = kind === 'assistance';
+  const amenity = kind === 'parking' ? 'parking' : 'fuel';
+  const nomQuery = isAssistance ? 'car_repair' : amenity;
+  const s = south.toFixed(5);
+  const w = west.toFixed(5);
+  const n = north.toFixed(5);
+  const e = east.toFixed(5);
+
+  const nominatimUrl =
+    `https://nominatim.openstreetmap.org/search?format=json` +
+    `&q=${encodeURIComponent(nomQuery)}` +
+    `&viewbox=${w},${n},${e},${s}&bounded=1` +
+    `&limit=40&addressdetails=1&extratags=1&accept-language=es`;
+
+  let items = [];
+  try {
+    const res = await fetchWithTimeout(nominatimUrl, {}, 7000);
+    if (res.ok) {
+      const rows = await res.json();
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          if (isAssistance) {
+            if (r.class !== 'shop' || (r.type !== 'car_repair' && r.type !== 'tyres')) continue;
+          } else if (r.class !== 'amenity' || r.type !== amenity) {
+            continue;
+          }
+          const elLat = Number(r.lat);
+          const elLng = Number(r.lon);
+          if (!Number.isFinite(elLat) || !Number.isFinite(elLng)) continue;
+          const extra = r.extratags || {};
+          if (kind === 'parking' && (extra.access === 'private' || extra.access === 'no')) continue;
+          const addrObj = r.address || {};
+          const road = addrObj.road || addrObj.pedestrian || addrObj.suburb || '';
+          const city = addrObj.city || addrObj.town || addrObj.village || addrObj.municipality || '';
+          const address =
+            [road, city].filter(Boolean).join(', ') ||
+            (r.display_name || '').split(',').slice(0, 3).join(', ').trim();
+
+          if (isAssistance) {
+            items.push(
+              mapOsmAssistance(
+                `osm-aid-${r.osm_type || 'n'}-${r.osm_id || r.place_id}`,
+                r.name || '',
+                road,
+                address,
+                elLat,
+                elLng,
+                { ...extra, shop: r.type }
+              )
+            );
+          } else if (kind === 'fuel') {
+            const brand = extra.brand || extra.operator || r.name || '';
+            const rawName = r.name
+              ? road
+                ? `${r.name} – ${road}`
+                : r.name
+              : road
+                ? `Grifo ${road}`
+                : 'Grifo / Estación de servicio';
+            items.push({
+              id: `osm-fuel-${r.osm_type || 'n'}-${r.osm_id || r.place_id}`,
+              isOsm: true,
+              name: rawName,
+              brand: brand || 'Grifo',
+              latitude: elLat,
+              longitude: elLng,
+              address,
+              is_24h: extra.opening_hours === '24/7' ? 1 : 0,
+              price_regular: null,
+              price_premium: null,
+              price_diesel: null,
+              price_glp: null,
+              price_gnv: null,
+              confirmations: 0,
+              verification_status: 'verified',
+              source: 'osm',
+            });
+          } else {
+            const operator = extra.operator || '';
+            const rawName = r.name
+              ? r.name
+              : road
+                ? `Estacionamiento – ${road}`
+                : 'Estacionamiento público';
+            const isCovered =
+              extra.parking === 'multi-storey' ||
+              extra.parking === 'underground' ||
+              extra.covered === 'yes'
+                ? 1
+                : 0;
+            const capacity = parseInt(extra.capacity, 10);
+            items.push({
+              id: `osm-parking-${r.osm_type || 'n'}-${r.osm_id || r.place_id}`,
+              isOsm: true,
+              name: rawName,
+              operator,
+              latitude: elLat,
+              longitude: elLng,
+              address,
+              hourly_rate: null,
+              daily_rate: null,
+              schedule: extra.opening_hours || 'Sin horario registrado',
+              availability: 'available',
+              is_covered: isCovered,
+              spots_approx: Number.isFinite(capacity) && capacity > 0 ? capacity : null,
+              confirmations: 0,
+              verification_status: 'verified',
+              source: 'osm',
+            });
+          }
+        }
+      }
+    }
+  } catch {
+    items = [];
+  }
+
+  const deduped = [];
+  for (const item of items) {
+    const isDup = deduped.some(
+      (d) => haversineMeters(d.latitude, d.longitude, item.latitude, item.longitude) < 40
     );
     if (!isDup) deduped.push(item);
   }

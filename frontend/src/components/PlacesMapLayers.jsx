@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { haversineMeters } from '../services/navigation';
+import { fetchOsmPlacesInBounds } from '../services/geocoder';
 
 const PARKING_AVAIL = {
   available: { label: 'Disponible', color: '#16a34a', dot: '🟢' },
@@ -147,7 +148,13 @@ function FuelStationMarker({
       }
     >
       <Popup minWidth={250}>
-        <div className="radar-popup">
+        <div
+          className="radar-popup"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+          }}
+        >
           <div className="popup-badges">
             <span className="popup-tag" style={{ background: '#059669' }}>
               ⛽ {station.brand || 'Grifo'}
@@ -183,17 +190,25 @@ function FuelStationMarker({
                     </div>
                   ))
                 ) : (
-                  <p className="popup-desc">Sin precios reportados aún.</p>
+                  <p className="popup-desc">
+                    Sin precio reportado aún · Sé el primero en reportarlo o consulta Facilito.
+                  </p>
                 )}
               </div>
 
               <div className="popup-reliability">
                 {station.isOsm ? (
-                  <span>📍 Ubicación en mapa · Usa Reportar → Grifo para agregar precios</span>
+                  <span>📍 Mapa OpenStreetMap · Precios reales reportados por conductores</span>
                 ) : (
                   <>
-                    <span>👍 {station.confirmations ?? 1} confirmaciones</span>
-                    {station.last_updated_at && <span>🕒 Act.: {station.last_updated_at}</span>}
+                    <span>
+                      {fuels.length > 0
+                        ? `👍 ${station.confirmations ?? 1} confirmaciones`
+                        : '⛽ Solo precios reales de conductores'}
+                    </span>
+                    {fuels.length > 0 && station.last_updated_at && (
+                      <span>🕒 Act.: {station.last_updated_at}</span>
+                    )}
                   </>
                 )}
               </div>
@@ -212,31 +227,57 @@ function FuelStationMarker({
                 >
                   🚗 Ir
                 </button>
+                <a
+                  href="https://www.facilito.gob.pe/facilito/pages/facilito/menuPrecios.jsp"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-photo-popup"
+                  style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
+                  title="Ver precios oficiales en Facilito OSINERGMIN"
+                >
+                  🔍 Facilito
+                </a>
                 {station.isOsm ? (
                   onCreateFuel && (
                     <button
                       type="button"
                       className="btn-photo-popup"
-                      onClick={() => setEditing(true)}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                        setTimeout(() => setEditing(true), 0);
+                      }}
                     >
-                      💲 Agregar precio
+                      💲 Reportar precio
                     </button>
                   )
                 ) : (
                   <>
+                    {fuels.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn-photo-popup"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                          onConfirmFuel(station.id);
+                        }}
+                      >
+                        ✓ Confirmar
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn-photo-popup"
-                      onClick={() => onConfirmFuel(station.id)}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                        setTimeout(() => setEditing(true), 0);
+                      }}
                     >
-                      ✓ Confirmar
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-photo-popup"
-                      onClick={() => setEditing(true)}
-                    >
-                      💲 Precio
+                      {fuels.length > 0 ? '💲 Actualizar' : '💲 Reportar precio'}
                     </button>
                     {canEditPlaces && onDeletePlace && (
                       <button
@@ -259,7 +300,7 @@ function FuelStationMarker({
                   <input
                     type="number"
                     step="0.01"
-                    placeholder="15.50"
+                    placeholder="18.50"
                     value={form.price_regular}
                     onChange={(e) => setForm((f) => ({ ...f, price_regular: e.target.value }))}
                   />
@@ -269,7 +310,7 @@ function FuelStationMarker({
                   <input
                     type="number"
                     step="0.01"
-                    placeholder="17.20"
+                    placeholder="20.20"
                     value={form.price_premium}
                     onChange={(e) => setForm((f) => ({ ...f, price_premium: e.target.value }))}
                   />
@@ -279,7 +320,7 @@ function FuelStationMarker({
                   <input
                     type="number"
                     step="0.01"
-                    placeholder="15.70"
+                    placeholder="21.00"
                     value={form.price_diesel}
                     onChange={(e) => setForm((f) => ({ ...f, price_diesel: e.target.value }))}
                   />
@@ -289,7 +330,7 @@ function FuelStationMarker({
                   <input
                     type="number"
                     step="0.01"
-                    placeholder="7.10"
+                    placeholder="8.20"
                     value={form.price_glp}
                     onChange={(e) => setForm((f) => ({ ...f, price_glp: e.target.value }))}
                   />
@@ -312,7 +353,12 @@ function FuelStationMarker({
                 <button
                   type="button"
                   className="btn-removed-popup"
-                  onClick={() => setEditing(false)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                    setTimeout(() => setEditing(false), 0);
+                  }}
                 >
                   Cancelar
                 </button>
@@ -333,15 +379,58 @@ function ParkingLotMarker({
   onMovePlace,
   onDeletePlace,
   onUpdateParkingAvailability,
+  onCreateParking,
   onNavigateToPlace,
 }) {
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState({
+    name: lot.name || '',
+    hourly_rate: lot.hourly_rate ?? '',
+    daily_rate: lot.daily_rate ?? '',
+    schedule: lot.schedule && lot.schedule !== 'Sin horario registrado' ? lot.schedule : '',
+    is_covered: Boolean(lot.is_covered),
+    spots_approx: lot.spots_approx ?? '',
+  });
   const avail = PARKING_AVAIL[lot.availability] || PARKING_AVAIL.available;
 
   const setAvail = async (nextAvail) => {
     setBusy(true);
     try {
       await onUpdateParkingAvailability(lot.id, { availability: nextAvail });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSave = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+    setBusy(true);
+    try {
+      const payload = {
+        name: form.name.trim() || lot.name || 'Estacionamiento',
+        hourly_rate: form.hourly_rate !== '' ? form.hourly_rate : null,
+        daily_rate: form.daily_rate !== '' ? form.daily_rate : null,
+        schedule: form.schedule.trim() || '24 horas',
+        is_covered: Boolean(form.is_covered),
+        spots_approx: form.spots_approx !== '' ? form.spots_approx : null,
+      };
+      if (lot.isOsm && onCreateParking) {
+        await onCreateParking({
+          ...payload,
+          operator: lot.operator || '',
+          latitude: Number(lot.latitude),
+          longitude: Number(lot.longitude),
+          address: lot.address || '',
+          department: 'Lima',
+          availability: lot.availability || 'available',
+        });
+      } else if (onUpdateParkingAvailability) {
+        await onUpdateParkingAvailability(lot.id, payload);
+      }
+      setEditing(false);
     } finally {
       setBusy(false);
     }
@@ -371,7 +460,13 @@ function ParkingLotMarker({
       }
     >
       <Popup minWidth={250}>
-        <div className="radar-popup">
+        <div
+          className="radar-popup"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+          }}
+        >
           <div className="popup-badges">
             <span className="popup-tag" style={{ background: avail.color }}>
               {avail.dot} {avail.label}
@@ -393,92 +488,209 @@ function ParkingLotMarker({
           <h4>{lot.name}</h4>
           {lot.address && <p className="popup-road">{lot.address}</p>}
 
-          <div className="place-prices-grid">
-            <div className="place-price-row">
-              <span>Tarifa por hora</span>
-              <strong>
-                {lot.hourly_rate ? `S/ ${Number(lot.hourly_rate).toFixed(2)}` : 'Por confirmar'}
-              </strong>
-            </div>
-            {lot.daily_rate && Number(lot.daily_rate) > 0 && (
-              <div className="place-price-row">
-                <span>Tarifa día</span>
-                <strong>S/ {Number(lot.daily_rate).toFixed(2)}</strong>
+          {!editing ? (
+            <>
+              <div className="place-prices-grid">
+                <div className="place-price-row">
+                  <span>Tarifa por hora</span>
+                  <strong>
+                    {lot.hourly_rate ? `S/ ${Number(lot.hourly_rate).toFixed(2)}` : 'Por confirmar'}
+                  </strong>
+                </div>
+                {lot.daily_rate && Number(lot.daily_rate) > 0 && (
+                  <div className="place-price-row">
+                    <span>Tarifa día</span>
+                    <strong>S/ {Number(lot.daily_rate).toFixed(2)}</strong>
+                  </div>
+                )}
+                <div className="place-price-row">
+                  <span>Horario</span>
+                  <strong>{lot.schedule || '24 horas'}</strong>
+                </div>
+                <div className="place-price-row">
+                  <span>Tipo</span>
+                  <strong>
+                    {lot.is_covered ? 'Techado' : 'Al aire libre'}
+                    {lot.spots_approx ? ` • ~${lot.spots_approx} espacios` : ''}
+                  </strong>
+                </div>
               </div>
-            )}
-            <div className="place-price-row">
-              <span>Horario</span>
-              <strong>{lot.schedule || '24 horas'}</strong>
-            </div>
-            <div className="place-price-row">
-              <span>Tipo</span>
-              <strong>
-                {lot.is_covered ? 'Techado' : 'Al aire libre'}
-                {lot.spots_approx ? ` • ~${lot.spots_approx} espacios` : ''}
-              </strong>
-            </div>
-          </div>
 
-          {lot.isOsm ? (
-            <div className="popup-reliability">
-              <span>📍 Ubicación de OpenStreetMap · Usa Reportar → Estacionamiento para agregar tarifas</span>
-            </div>
+              {lot.isOsm ? (
+                <div className="popup-reliability">
+                  <span>📍 Mapa OpenStreetMap · Completa tarifa y horario real</span>
+                </div>
+              ) : (
+                <div className="popup-reliability">
+                  <span>Actualizar disponibilidad:</span>
+                  <div className="popup-actions" style={{ marginTop: 4 }}>
+                    <button
+                      type="button"
+                      className="btn-photo-popup"
+                      disabled={busy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                        setAvail('available');
+                      }}
+                    >
+                      🟢 Libre
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-photo-popup"
+                      disabled={busy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                        setAvail('limited');
+                      }}
+                    >
+                      🟠 Medio
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-photo-popup"
+                      disabled={busy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                        setAvail('full');
+                      }}
+                    >
+                      🔴 Lleno
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="popup-actions">
+                <button
+                  type="button"
+                  className="btn-confirm-popup"
+                  onClick={() =>
+                    onNavigateToPlace({
+                      lat: Number(lot.latitude),
+                      lng: Number(lot.longitude),
+                      label: lot.name,
+                    })
+                  }
+                >
+                  🚗 Ir
+                </button>
+                {(lot.isOsm ? onCreateParking : onUpdateParkingAvailability) && (
+                  <button
+                    type="button"
+                    className="btn-photo-popup"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                      setTimeout(() => setEditing(true), 0);
+                    }}
+                  >
+                    ✏️ {lot.hourly_rate ? 'Editar datos' : 'Completar datos'}
+                  </button>
+                )}
+                {canEditPlaces && !lot.isOsm && onDeletePlace && (
+                  <button
+                    type="button"
+                    className="btn-removed-popup"
+                    onClick={() => onDeletePlace('parking', lot.id, lot.name)}
+                  >
+                    🗑️ Eliminar
+                  </button>
+                )}
+              </div>
+            </>
           ) : (
-            <div className="popup-reliability">
-              <span>Actualizar disponibilidad:</span>
-              <div className="popup-actions" style={{ marginTop: 4 }}>
-                <button
-                  type="button"
-                  className="btn-photo-popup"
-                  disabled={busy}
-                  onClick={() => setAvail('available')}
-                >
-                  🟢 Libre
+            <form onSubmit={handleSave} className="place-inline-form">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <label style={{ fontSize: 12 }}>
+                  Nombre del estacionamiento
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ej. Playa Central"
+                    value={form.name}
+                    onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                    style={{ width: '100%' }}
+                  />
+                </label>
+                <div className="place-inline-grid">
+                  <label>
+                    Tarifa hora (S/)
+                    <input
+                      type="number"
+                      step="0.50"
+                      placeholder="5.00"
+                      value={form.hourly_rate}
+                      onChange={(e) => setForm((f) => ({ ...f, hourly_rate: e.target.value }))}
+                    />
+                  </label>
+                  <label>
+                    Tarifa día (S/)
+                    <input
+                      type="number"
+                      step="0.50"
+                      placeholder="25.00"
+                      value={form.daily_rate}
+                      onChange={(e) => setForm((f) => ({ ...f, daily_rate: e.target.value }))}
+                    />
+                  </label>
+                </div>
+                <label style={{ fontSize: 12 }}>
+                  Horario
+                  <input
+                    type="text"
+                    placeholder="Ej. 08:00 - 23:00 o 24 horas"
+                    value={form.schedule}
+                    onChange={(e) => setForm((f) => ({ ...f, schedule: e.target.value }))}
+                    style={{ width: '100%' }}
+                  />
+                </label>
+                <div className="place-inline-grid">
+                  <label>
+                    Tipo
+                    <select
+                      value={form.is_covered ? '1' : '0'}
+                      onChange={(e) => setForm((f) => ({ ...f, is_covered: e.target.value === '1' }))}
+                    >
+                      <option value="1">Techado</option>
+                      <option value="0">Al aire libre</option>
+                    </select>
+                  </label>
+                  <label>
+                    Espacios aprox.
+                    <input
+                      type="number"
+                      min="1"
+                      placeholder="50"
+                      value={form.spots_approx}
+                      onChange={(e) => setForm((f) => ({ ...f, spots_approx: e.target.value }))}
+                    />
+                  </label>
+                </div>
+              </div>
+              <div className="popup-actions" style={{ marginTop: 8 }}>
+                <button type="submit" className="btn-confirm-popup" disabled={busy}>
+                  {busy ? 'Guardando...' : 'Guardar'}
                 </button>
                 <button
                   type="button"
-                  className="btn-photo-popup"
-                  disabled={busy}
-                  onClick={() => setAvail('limited')}
+                  className="btn-removed-popup"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                    setTimeout(() => setEditing(false), 0);
+                  }}
                 >
-                  🟠 Medio
-                </button>
-                <button
-                  type="button"
-                  className="btn-photo-popup"
-                  disabled={busy}
-                  onClick={() => setAvail('full')}
-                >
-                  🔴 Lleno
+                  Cancelar
                 </button>
               </div>
-            </div>
+            </form>
           )}
-
-          <div className="popup-actions">
-            <button
-              type="button"
-              className="btn-confirm-popup"
-              onClick={() =>
-                onNavigateToPlace({
-                  lat: Number(lot.latitude),
-                  lng: Number(lot.longitude),
-                  label: lot.name,
-                })
-              }
-            >
-              🚗 Ir al estacionamiento
-            </button>
-            {canEditPlaces && !lot.isOsm && onDeletePlace && (
-              <button
-                type="button"
-                className="btn-removed-popup"
-                onClick={() => onDeletePlace('parking', lot.id, lot.name)}
-              >
-                🗑️ Eliminar
-              </button>
-            )}
-          </div>
         </div>
       </Popup>
     </Marker>
@@ -494,11 +706,56 @@ function RoadsideServiceMarker({
   onDeletePlace,
   userPosition,
   onConfirmAssistance,
+  onCreateAssistance,
+  onUpdateAssistance,
   onNavigateToPlace,
 }) {
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({
+    name: service.name || '',
+    service_type: service.service_type || 'mechanic',
+    schedule:
+      service.schedule && service.schedule !== 'Horario según taller' ? service.schedule : '',
+    phone: service.phone || '',
+    whatsapp: service.whatsapp || '',
+  });
+
   const meta = ROADSIDE_META[service.service_type] || ROADSIDE_META.tow;
   const waUrl = buildWhatsAppHelpUrl(service.whatsapp, service.name, userPosition);
   const telHref = service.phone ? `tel:${String(service.phone).replace(/[^+\d]/g, '')}` : null;
+
+  const handleSave = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+    setSaving(true);
+    try {
+      const payload = {
+        name: form.name.trim() || service.name || 'Taller / Auxilio',
+        service_type: form.service_type || service.service_type || 'mechanic',
+        schedule: form.schedule.trim() || 'Horario según taller',
+        phone: form.phone.trim() || null,
+        whatsapp: form.whatsapp.trim() || null,
+      };
+      if (service.isOsm && onCreateAssistance) {
+        await onCreateAssistance({
+          ...payload,
+          latitude: Number(service.latitude),
+          longitude: Number(service.longitude),
+          address: service.address || '',
+          department: 'Lima',
+          is_24h: /24\s*h/i.test(payload.schedule),
+          notes: '',
+        });
+      } else if (onUpdateAssistance) {
+        await onUpdateAssistance(service.id, payload);
+      }
+      setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const canDrag = Boolean(repositionMode && !service.isOsm && onMovePlace);
   const icon = useMemo(
@@ -523,8 +780,14 @@ function RoadsideServiceMarker({
           : undefined
       }
     >
-      <Popup minWidth={255}>
-        <div className="radar-popup">
+      <Popup minWidth={260}>
+        <div
+          className="radar-popup"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+          }}
+        >
           <div className="popup-badges">
             <span className="popup-tag" style={{ background: meta.color }}>
               {meta.badge} {meta.label}
@@ -542,70 +805,164 @@ function RoadsideServiceMarker({
           {service.address && <p className="popup-road">{service.address}</p>}
           {service.notes && <p className="popup-desc">{service.notes}</p>}
 
-          <div className="place-prices-grid">
-            {service.phone && (
-              <div className="place-price-row">
-                <span>Teléfono</span>
-                <strong>{service.phone}</strong>
+          {!editing ? (
+            <>
+              <div className="place-prices-grid">
+                {service.phone && (
+                  <div className="place-price-row">
+                    <span>Teléfono</span>
+                    <strong>{service.phone}</strong>
+                  </div>
+                )}
+                <div className="place-price-row">
+                  <span>Horario</span>
+                  <strong>{service.schedule || '24 horas'}</strong>
+                </div>
               </div>
-            )}
-            <div className="place-price-row">
-              <span>Horario</span>
-              <strong>{service.schedule || '24 horas'}</strong>
-            </div>
-          </div>
 
-          <div className="popup-reliability">
-            <span>👍 {service.confirmations ?? 1} confirmaciones</span>
-          </div>
+              <div className="popup-reliability">
+                {service.isOsm ? (
+                  <span>📍 Mapa OpenStreetMap · Ayuda completando horario y teléfono</span>
+                ) : (
+                  <span>👍 {service.confirmations ?? 1} confirmaciones</span>
+                )}
+              </div>
 
-          <div className="popup-actions">
-            {telHref && (
-              <a href={telHref} className="btn-confirm-popup" style={{ textDecoration: 'none' }}>
-                📞 Llamar
-              </a>
-            )}
-            {waUrl && (
-              <a
-                href={waUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="btn-photo-popup"
-                style={{ textDecoration: 'none', background: '#16a34a', color: '#fff' }}
-              >
-                💬 WhatsApp
-              </a>
-            )}
-            <button
-              type="button"
-              className="btn-photo-popup"
-              onClick={() =>
-                onNavigateToPlace({
-                  lat: Number(service.latitude),
-                  lng: Number(service.longitude),
-                  label: service.name,
-                })
-              }
-            >
-              🚗 Ir
-            </button>
-            <button
-              type="button"
-              className="btn-photo-popup"
-              onClick={() => onConfirmAssistance(service.id)}
-            >
-              ✓ Confirmar
-            </button>
-            {canEditPlaces && !service.isOsm && onDeletePlace && (
-              <button
-                type="button"
-                className="btn-removed-popup"
-                onClick={() => onDeletePlace('assistance', service.id, service.name)}
-              >
-                🗑️ Eliminar
-              </button>
-            )}
-          </div>
+              <div className="popup-actions">
+                {telHref && (
+                  <a href={telHref} className="btn-confirm-popup" style={{ textDecoration: 'none' }}>
+                    📞 Llamar
+                  </a>
+                )}
+                {waUrl && (
+                  <a
+                    href={waUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn-photo-popup"
+                    style={{ textDecoration: 'none', background: '#16a34a', color: '#fff' }}
+                  >
+                    💬 WhatsApp
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="btn-confirm-popup"
+                  onClick={() =>
+                    onNavigateToPlace({
+                      lat: Number(service.latitude),
+                      lng: Number(service.longitude),
+                      label: service.name,
+                    })
+                  }
+                >
+                  🚗 Ir
+                </button>
+                {(service.isOsm ? onCreateAssistance : onUpdateAssistance) && (
+                  <button
+                    type="button"
+                    className="btn-photo-popup"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                      setTimeout(() => setEditing(true), 0);
+                    }}
+                  >
+                    ✏️ {service.phone ? 'Editar datos' : 'Completar datos'}
+                  </button>
+                )}
+                {!service.isOsm && (
+                  <button
+                    type="button"
+                    className="btn-photo-popup"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                      onConfirmAssistance(service.id);
+                    }}
+                  >
+                    ✓ Confirmar
+                  </button>
+                )}
+                {canEditPlaces && !service.isOsm && onDeletePlace && (
+                  <button
+                    type="button"
+                    className="btn-removed-popup"
+                    onClick={() => onDeletePlace('assistance', service.id, service.name)}
+                  >
+                    🗑️ Eliminar
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <form onSubmit={handleSave} className="place-inline-form">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <label style={{ fontSize: 12 }}>
+                  Nombre del taller / servicio
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ej. Taller Integral Motors"
+                    value={form.name}
+                    onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                    style={{ width: '100%' }}
+                  />
+                </label>
+                <label style={{ fontSize: 12 }}>
+                  Tipo
+                  <select
+                    value={form.service_type}
+                    onChange={(e) => setForm((f) => ({ ...f, service_type: e.target.value }))}
+                    style={{ width: '100%' }}
+                  >
+                    <option value="mechanic">🔧 Mecánico</option>
+                    <option value="tire_shop">🛞 Vulcanizadora / Llantas</option>
+                    <option value="tow">🚛 Grúa</option>
+                    <option value="roadside_aid">🚨 Auxilio vial</option>
+                  </select>
+                </label>
+                <label style={{ fontSize: 12 }}>
+                  Horario de atención
+                  <input
+                    type="text"
+                    placeholder="Ej. Lun-Sáb 8am - 7pm o 24 horas"
+                    value={form.schedule}
+                    onChange={(e) => setForm((f) => ({ ...f, schedule: e.target.value }))}
+                    style={{ width: '100%' }}
+                  />
+                </label>
+                <label style={{ fontSize: 12 }}>
+                  Teléfono / Celular
+                  <input
+                    type="tel"
+                    placeholder="Ej. 999 888 777"
+                    value={form.phone}
+                    onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
+                    style={{ width: '100%' }}
+                  />
+                </label>
+              </div>
+              <div className="popup-actions" style={{ marginTop: 8 }}>
+                <button type="submit" className="btn-confirm-popup" disabled={saving}>
+                  {saving ? 'Guardando...' : 'Guardar'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-removed-popup"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                    setTimeout(() => setEditing(false), 0);
+                  }}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       </Popup>
     </Marker>
@@ -628,7 +985,10 @@ export default function PlacesMapLayers({
   onUpdateFuelPrices,
   onCreateFuel,
   onUpdateParkingAvailability,
+  onCreateParking,
   onConfirmAssistance,
+  onCreateAssistance,
+  onUpdateAssistance,
   onNavigateToPlace,
 }) {
   const map = useMap();
@@ -648,6 +1008,120 @@ export default function PlacesMapLayers({
 
   const { zoom, bounds } = viewState;
   const compact = zoom < 14;
+
+  // Grifos, parqueos y auxilio reales descubiertos dinámicamente en el área visible del mapa (zoom >= 13)
+  const [viewportOsmFuel, setViewportOsmFuel] = useState([]);
+  const [viewportOsmParking, setViewportOsmParking] = useState([]);
+  const [viewportOsmAssistance, setViewportOsmAssistance] = useState([]);
+  const fetchedFuelTilesRef = useRef(new Set());
+  const fetchedParkingTilesRef = useRef(new Set());
+  const fetchedAssistanceTilesRef = useRef(new Set());
+
+  useEffect(() => {
+    if (!showFuel || zoom < 13 || !bounds) return;
+    const south = bounds.getSouth();
+    const west = bounds.getWest();
+    const north = bounds.getNorth();
+    const east = bounds.getEast();
+    const key = `${south.toFixed(2)}|${west.toFixed(2)}|${north.toFixed(2)}|${east.toFixed(2)}`;
+    if (fetchedFuelTilesRef.current.has(key)) return;
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      fetchOsmPlacesInBounds({ south, west, north, east }, 'fuel').then((found) => {
+        if (cancelled) return;
+        if (Array.isArray(found) && found.length > 0) {
+          fetchedFuelTilesRef.current.add(key);
+          setViewportOsmFuel((prev) => {
+            const next = [...prev];
+            for (const item of found) {
+              const dup = next.some(
+                (p) => haversineMeters(p.latitude, p.longitude, item.latitude, item.longitude) < 40
+              );
+              if (!dup) next.push(item);
+            }
+            return next;
+          });
+        }
+      });
+    }, 400);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [showFuel, zoom, bounds]);
+
+  useEffect(() => {
+    if (!showParking || zoom < 13 || !bounds) return;
+    const south = bounds.getSouth();
+    const west = bounds.getWest();
+    const north = bounds.getNorth();
+    const east = bounds.getEast();
+    const key = `${south.toFixed(2)}|${west.toFixed(2)}|${north.toFixed(2)}|${east.toFixed(2)}`;
+    if (fetchedParkingTilesRef.current.has(key)) return;
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      fetchOsmPlacesInBounds({ south, west, north, east }, 'parking').then((found) => {
+        if (cancelled) return;
+        if (Array.isArray(found) && found.length > 0) {
+          fetchedParkingTilesRef.current.add(key);
+          setViewportOsmParking((prev) => {
+            const next = [...prev];
+            for (const item of found) {
+              const dup = next.some(
+                (p) => haversineMeters(p.latitude, p.longitude, item.latitude, item.longitude) < 40
+              );
+              if (!dup) next.push(item);
+            }
+            return next;
+          });
+        }
+      });
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [showParking, zoom, bounds]);
+
+  const mergedFuelStations = useMemo(() => {
+    if (!viewportOsmFuel.length) return fuelStations;
+    const merged = [...fuelStations];
+    for (const osm of viewportOsmFuel) {
+      const dup = merged.some(
+        (m) =>
+          haversineMeters(
+            Number(m.latitude),
+            Number(m.longitude),
+            Number(osm.latitude),
+            Number(osm.longitude)
+          ) < 45
+      );
+      if (!dup) merged.push(osm);
+    }
+    return merged;
+  }, [fuelStations, viewportOsmFuel]);
+
+  const mergedParkingLots = useMemo(() => {
+    if (!viewportOsmParking.length) return parkingLots;
+    const merged = [...parkingLots];
+    for (const osm of viewportOsmParking) {
+      const dup = merged.some(
+        (m) =>
+          haversineMeters(
+            Number(m.latitude),
+            Number(m.longitude),
+            Number(osm.latitude),
+            Number(osm.longitude)
+          ) < 45
+      );
+      if (!dup) merged.push(osm);
+    }
+    return merged;
+  }, [parkingLots, viewportOsmParking]);
 
   const filterVisible = (items) => {
     if (!items.length) return [];
@@ -674,16 +1148,69 @@ export default function PlacesMapLayers({
   };
 
   const visibleFuel = useMemo(
-    () => (showFuel ? filterVisible(fuelStations) : []),
-    [showFuel, fuelStations, zoom, bounds, userPosition]
+    () => (showFuel ? filterVisible(mergedFuelStations) : []),
+    [showFuel, mergedFuelStations, zoom, bounds, userPosition]
   );
   const visibleParking = useMemo(
-    () => (showParking ? filterVisible(parkingLots) : []),
-    [showParking, parkingLots, zoom, bounds, userPosition]
+    () => (showParking ? filterVisible(mergedParkingLots) : []),
+    [showParking, mergedParkingLots, zoom, bounds, userPosition]
   );
+  useEffect(() => {
+    if (!showAssistance || zoom < 13 || !bounds) return;
+    const south = bounds.getSouth();
+    const west = bounds.getWest();
+    const north = bounds.getNorth();
+    const east = bounds.getEast();
+    const key = `${south.toFixed(2)}|${west.toFixed(2)}|${north.toFixed(2)}|${east.toFixed(2)}`;
+    if (fetchedAssistanceTilesRef.current.has(key)) return;
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      fetchOsmPlacesInBounds({ south, west, north, east }, 'assistance').then((found) => {
+        if (cancelled) return;
+        if (Array.isArray(found) && found.length > 0) {
+          fetchedAssistanceTilesRef.current.add(key);
+          setViewportOsmAssistance((prev) => {
+            const next = [...prev];
+            for (const item of found) {
+              const dup = next.some(
+                (p) => haversineMeters(p.latitude, p.longitude, item.latitude, item.longitude) < 40
+              );
+              if (!dup) next.push(item);
+            }
+            return next;
+          });
+        }
+      });
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [showAssistance, zoom, bounds]);
+
+  const mergedRoadsideServices = useMemo(() => {
+    if (!viewportOsmAssistance.length) return roadsideServices;
+    const merged = [...roadsideServices];
+    for (const osm of viewportOsmAssistance) {
+      const dup = merged.some(
+        (m) =>
+          haversineMeters(
+            Number(m.latitude),
+            Number(m.longitude),
+            Number(osm.latitude),
+            Number(osm.longitude)
+          ) < 45
+      );
+      if (!dup) merged.push(osm);
+    }
+    return merged;
+  }, [roadsideServices, viewportOsmAssistance]);
+
   const visibleAssistance = useMemo(
-    () => (showAssistance ? filterVisible(roadsideServices) : []),
-    [showAssistance, roadsideServices, zoom, bounds, userPosition]
+    () => (showAssistance ? filterVisible(mergedRoadsideServices) : []),
+    [showAssistance, mergedRoadsideServices, zoom, bounds, userPosition]
   );
 
   return (
@@ -713,6 +1240,7 @@ export default function PlacesMapLayers({
           onMovePlace={onMovePlace}
           onDeletePlace={onDeletePlace}
           onUpdateParkingAvailability={onUpdateParkingAvailability}
+          onCreateParking={onCreateParking}
           onNavigateToPlace={onNavigateToPlace}
         />
       ))}
@@ -727,6 +1255,8 @@ export default function PlacesMapLayers({
           onDeletePlace={onDeletePlace}
           userPosition={userPosition}
           onConfirmAssistance={onConfirmAssistance}
+          onCreateAssistance={onCreateAssistance}
+          onUpdateAssistance={onUpdateAssistance}
           onNavigateToPlace={onNavigateToPlace}
         />
       ))}

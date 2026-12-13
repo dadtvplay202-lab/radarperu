@@ -110,6 +110,16 @@ final class PlacesController
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
             );
 
+            // Eliminar duplicados exactos en roadside_services si ocurrieron por cargas concurrentes
+            $this->db->exec(
+                'DELETE t1 FROM roadside_services t1
+                 INNER JOIN roadside_services t2
+                   ON t1.name = t2.name
+                  AND t1.latitude = t2.latitude
+                  AND t1.longitude = t2.longitude
+                  AND t1.id > t2.id'
+            );
+
             $roadsideCount = (int) $this->db->query('SELECT COUNT(*) FROM roadside_services')->fetchColumn();
             if ($roadsideCount === 0) {
                 $this->seedRoadsideServices();
@@ -136,10 +146,10 @@ final class PlacesController
                 (name, brand, latitude, longitude, address, department,
                  price_regular, price_premium, price_diesel, price_glp, price_gnv,
                  is_24h, verification_status, confirmations, last_updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "verified", 5, NOW())'
+             VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, "verified", 1, NULL)'
         );
         foreach ($rows as $r) {
-            $stmt->execute($r);
+            $stmt->execute([$r[0], $r[1], $r[2], $r[3], $r[4], $r[5], $r[11]]);
         }
     }
 
@@ -186,10 +196,10 @@ final class PlacesController
                         (name, brand, latitude, longitude, address, department,
                          price_regular, price_premium, price_diesel, price_glp, price_gnv,
                          is_24h, verification_status, confirmations, last_updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "verified", 3, NOW())'
+                     VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, "verified", 1, NULL)'
                 );
                 foreach ($rows as $r) {
-                    $stmt->execute($r);
+                    $stmt->execute([$r[0], $r[1], $r[2], $r[3], $r[4], $r[5], $r[11]]);
                 }
             } finally {
                 $this->db->query("SELECT RELEASE_LOCK('radarperu_seed_huaura_fuel')");
@@ -237,10 +247,10 @@ final class PlacesController
                         (name, brand, latitude, longitude, address, department,
                          price_regular, price_premium, price_diesel, price_glp, price_gnv,
                          is_24h, verification_status, confirmations, last_updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "verified", 3, NOW())'
+                     VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, "verified", 1, NULL)'
                 );
                 foreach ($rows as $r) {
-                    $stmt->execute($r);
+                    $stmt->execute([$r[0], $r[1], $r[2], $r[3], $r[4], $r[5], $r[11]]);
                 }
             } finally {
                 $this->db->query("SELECT RELEASE_LOCK('radarperu_seed_huacho_fuel')");
@@ -283,10 +293,10 @@ final class PlacesController
                         (name, brand, latitude, longitude, address, department,
                          price_regular, price_premium, price_diesel, price_glp, price_gnv,
                          is_24h, verification_status, confirmations, last_updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "verified", 3, NOW())'
+                     VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, "verified", 1, NULL)'
                 );
                 foreach ($rows as $r) {
-                    $stmt->execute($r);
+                    $stmt->execute([$r[0], $r[1], $r[2], $r[3], $r[4], $r[5], $r[11]]);
                 }
             } finally {
                 $this->db->query("SELECT RELEASE_LOCK('radarperu_seed_lima_fuel')");
@@ -329,10 +339,10 @@ final class PlacesController
                         (name, brand, latitude, longitude, address, department,
                          price_regular, price_premium, price_diesel, price_glp, price_gnv,
                          is_24h, verification_status, confirmations, last_updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "verified", 3, NOW())'
+                     VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, "verified", 1, NULL)'
                 );
                 foreach ($rows as $r) {
-                    $stmt->execute($r);
+                    $stmt->execute([$r[0], $r[1], $r[2], $r[3], $r[4], $r[5], $r[11]]);
                 }
             } finally {
                 $this->db->query("SELECT RELEASE_LOCK('radarperu_seed_peru_fuel')");
@@ -506,6 +516,7 @@ final class PlacesController
                  price_diesel = COALESCE(:p_dies, price_diesel),
                  price_glp = COALESCE(:p_glp, price_glp),
                  price_gnv = COALESCE(:p_gnv, price_gnv),
+                 reported_by_email = COALESCE(:email, reported_by_email, "conductor@radarperu"),
                  confirmations = confirmations + 1,
                  verification_status = CASE WHEN :is_prem = 1 OR confirmations + 1 >= 2 THEN "verified" ELSE verification_status END,
                  last_updated_at = NOW()
@@ -517,6 +528,7 @@ final class PlacesController
             ':p_dies' => $pDies,
             ':p_glp' => $pGlp,
             ':p_gnv' => $pGnv,
+            ':email' => ($email !== null && $email !== '') ? $email : null,
             ':is_prem' => $isPremium ? 1 : 0,
             ':id' => $id,
         ]);
@@ -627,23 +639,50 @@ final class PlacesController
             ? (string) $body['availability']
             : null;
         $hourly = $this->parsePrice($body['hourly_rate'] ?? null);
+        $daily = $this->parsePrice($body['daily_rate'] ?? null);
+        $name = trim((string) ($body['name'] ?? ''));
+        $schedule = trim((string) ($body['schedule'] ?? ''));
+        $isCovered = array_key_exists('is_covered', $body) && $body['is_covered'] !== null
+            ? (!empty($body['is_covered']) ? 1 : 0)
+            : null;
+        $spots = isset($body['spots_approx']) && is_numeric($body['spots_approx'])
+            ? max(1, min(10000, (int) $body['spots_approx']))
+            : null;
 
-        if ($avail === null && $hourly === null) {
-            Http::error('Indica disponibilidad o tarifa por hora.', 422);
+        if (
+            $avail === null &&
+            $hourly === null &&
+            $daily === null &&
+            $name === '' &&
+            $schedule === '' &&
+            $isCovered === null &&
+            $spots === null
+        ) {
+            Http::error('Indica al menos un dato para actualizar.', 422);
         }
 
         $stmt = $this->db->prepare(
             'UPDATE parking_lots
-             SET availability = COALESCE(:avail, availability),
+             SET name = COALESCE(:name, name),
+                 availability = COALESCE(:avail, availability),
                  hourly_rate = COALESCE(:hr, hourly_rate),
+                 daily_rate = COALESCE(:dr, daily_rate),
+                 schedule = COALESCE(:sched, schedule),
+                 is_covered = COALESCE(:cov, is_covered),
+                 spots_approx = COALESCE(:spots, spots_approx),
                  confirmations = confirmations + 1,
                  verification_status = CASE WHEN confirmations + 1 >= 2 THEN "verified" ELSE verification_status END,
                  last_updated_at = NOW()
              WHERE id = :id'
         );
         $stmt->execute([
+            ':name' => $name !== '' ? mb_substr($name, 0, 160) : null,
             ':avail' => $avail,
             ':hr' => $hourly,
+            ':dr' => $daily,
+            ':sched' => $schedule !== '' ? mb_substr($schedule, 0, 100) : null,
+            ':cov' => $isCovered,
+            ':spots' => $spots,
             ':id' => $id,
         ]);
 
@@ -743,6 +782,62 @@ final class PlacesController
             Http::error('Servicio de asistencia no encontrado.', 404);
         }
         Http::json(['ok' => true, 'id' => $id]);
+    }
+
+    public function updateAssistance(int $id): void
+    {
+        $body = Http::readJsonBody();
+        $name = trim((string) ($body['name'] ?? ''));
+        $phone = trim((string) ($body['phone'] ?? ''));
+        $whatsapp = trim((string) ($body['whatsapp'] ?? ''));
+        $schedule = trim((string) ($body['schedule'] ?? ''));
+        $allowedTypes = ['tow', 'mechanic', 'tire_shop', 'roadside_aid'];
+        $serviceType = in_array($body['service_type'] ?? '', $allowedTypes, true)
+            ? (string) $body['service_type']
+            : null;
+
+        if ($name === '' && $phone === '' && $whatsapp === '' && $schedule === '' && $serviceType === null) {
+            Http::error('Ingresa al menos un dato para actualizar.', 422);
+        }
+
+        // Si se ingresa un celular peruano y no se especificó WhatsApp, autocompletar WhatsApp
+        if ($whatsapp === '' && $phone !== '') {
+            $digits = preg_replace('/\D+/', '', $phone);
+            if (is_string($digits) && strlen($digits) === 9 && str_starts_with($digits, '9')) {
+                $whatsapp = '51' . $digits;
+            }
+        }
+
+        $email = isset($body['email']) ? mb_strtolower(trim((string) $body['email'])) : null;
+        $isPremium = $this->isUserPremium($email);
+
+        $stmt = $this->db->prepare(
+            'UPDATE roadside_services
+             SET name = COALESCE(:name, name),
+                 service_type = COALESCE(:stype, service_type),
+                 phone = COALESCE(:phone, phone),
+                 whatsapp = COALESCE(:wa, whatsapp),
+                 schedule = COALESCE(:sched, schedule),
+                 confirmations = confirmations + 1,
+                 verification_status = CASE WHEN :is_prem = 1 OR confirmations + 1 >= 2 THEN "verified" ELSE verification_status END,
+                 last_updated_at = NOW()
+             WHERE id = :id'
+        );
+        $stmt->execute([
+            ':name' => $name !== '' ? mb_substr($name, 0, 160) : null,
+            ':stype' => $serviceType,
+            ':phone' => $phone !== '' ? mb_substr($phone, 0, 40) : null,
+            ':wa' => $whatsapp !== '' ? mb_substr($whatsapp, 0, 40) : null,
+            ':sched' => $schedule !== '' ? mb_substr($schedule, 0, 100) : null,
+            ':is_prem' => $isPremium ? 1 : 0,
+            ':id' => $id,
+        ]);
+
+        if ($stmt->rowCount() === 0) {
+            Http::error('Servicio de asistencia no encontrado.', 404);
+        }
+
+        Http::json(['ok' => true, 'id' => $id, 'message' => 'Datos del servicio actualizados.']);
     }
 
     public function updateLocation(string $kind, int $id): void
