@@ -198,3 +198,54 @@ npm.cmd run build
 ### Capacidad recomendada
 - **Hosting cPanel compartido actual**: ideal para **15 a 30 conductores activos simultáneos** (y cientos de cuentas registradas).
 - Para escalar a **100+ conductores simultáneos**: agregar caché en MySQL para `/api/traffic/incidents` de TomTom (cada 3 min) y migrar a un VPS si cPanel limita procesos PHP.
+
+---
+
+## 7. Aplicación Android Nativa — FADE (APK) y Mejoras Recientes
+
+### Identidad de la App
+- **Nombre:** `FADE`
+- **Descripción:** *Frecuencia de Alerta y Detección Exacta*
+- **Paquete Android (`appId`):** `com.dadtvplay.fade`
+- **Tecnología:** Capacitor Android (`frontend/android/`) con ícono oficial FADE (`mdpi` a `xxxhdpi`, fondo `#071226`) y conexión directa al backend `https://radarperu.dadtvplay.com/api` mediante `CapacitorHttp`.
+
+### Funciones agregadas (Web + APK)
+1. **Reportes por voz manos libres y revisión en `/admin`:**
+   - Botón de micrófono en pantalla y en Modo Conducción (graba audio + transcripción en vivo `es-PE` + coordenadas exactas) enviado a `POST /api/voice-reports` y revisable en `/admin` → pestaña **Audios**.
+2. **Calificación de 1 a 5 estrellas al finalizar cada viaje:**
+   - Al llegar al destino, finaliza automáticamente el viaje, pide calificación (`POST /api/trip-ratings`) y muestra el promedio en `/admin` → pestaña **Estrellas**.
+3. **Límites de velocidad y corrección instantánea:**
+   - **Panamericana Norte / Sur (`PE-1N`, `PE-1S`, `PE-1`):** siempre muestra **90 a 100 km/h** en todo el Perú (corrige etiquetas OSM `70` y el prefijo *Avenida Panamericana*).
+   - **Corregir límite sin bloqueo:** abre siempre al instante usando la vía actual o coordenadas GPS con botones rápidos (`30, 50, 60, 80, 90, 100 km/h`).
+   - En exceso de velocidad y alertas de radar/tráfico, **solo aparece el banner rojo/alerta** (sin repetir el texto en la barra oscura).
+4. **Modo sin señal (Offline) y Segundo Plano:**
+   - Service Worker (`frontend/public/sw.js` `v3`) con caché automática de hasta 2,500 cuadros OSM, precarga de la ruta en zoom 15 y 17, y `keepBuffer={6}`.
+   - Sesión de segundo plano (`backgroundKeepAlive.js`): audio silencioso + `Media Session` en pantalla bloqueada + notificaciones del sistema con vibración.
+5. **Compartir y abrir enlaces de Google Maps / Waze:**
+   - Endpoint `GET /api/places/resolve-link` para resolver enlaces cortos (`maps.app.goo.gl`, `goo.gl/maps`, `waze.com/ul`, `ul.waze.com`).
+   - Botón **Abrir enlace de Google Maps / Waze**, **PWA Share Target** y recepción nativa de `geo:` / `Compartir -> FADE` en `MainActivity.java`.
+   - Botones **WhatsApp**, **Copiar link**, **Compartir**, **Maps**, **Waze** y **Otra app (`geo:`)** para compartir cualquier punto marcado.
+6. **Navegación, mapa y UX afinados:**
+   - **Auto-GPS al abrir:** activa el GPS y centra la ubicación automáticamente al ingresar.
+   - **Indicaciones y voz solo al iniciar viaje:** antes de tocar **Iniciar viaje**, el mapa permanece despejado y en silencio.
+   - **Alineación exacta de ruta y cámara:** proyección perpendicular del GPS sobre la ruta (`sliceRemainingPolyline`), auto ubicado en el tercio inferior (~66%) a zoom 17 nativo, y vista previa de ruta ampliada (`zoomSnap={0.25}`) con espera de **10 segundos** si tocas la pantalla.
+   - **Etiquetas de rutas alternas clicables (`pane="popupPane"`):** siempre encima de íconos/clústeres, separadas entre sí y seleccionables con un toque.
+7. **Plugins nativos Android propios (Java):**
+   - `DeviceAccountPlugin.java`: selector nativo de cuentas Gmail configuradas en el dispositivo al abrir FADE por primera vez.
+   - `NativeVoicePlugin.java`: guía de voz nativa con **Android TextToSpeech** (`es-PE`, canal de navegación `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`).
+   - `MainActivity.java`: respeto automático de barra de estado superior y botones inferiores de Android (`WindowInsetsCompat.Type.systemBars()`).
+
+### Cómo compilar `FADE.apk` en cualquier PC (o en la nube)
+- **Automático en GitHub Actions (sin instalar nada):**
+  - El workflow `.github/workflows/build-fade-apk.yml` compila y publica `FADE.apk` en **https://github.com/dadtvplay202-lab/radarperu/actions** tras cada `push` a `main` (o ejecutándolo manualmente).
+- **Local en Windows (con JDK 21 + Android SDK en `%LOCALAPPDATA%\Android\Sdk`):**
+  ```powershell
+  cd frontend
+  npm.cmd install
+  npm.cmd run build
+  npx.cmd cap sync android
+  cd android
+  .\gradlew.bat assembleDebug --no-daemon
+  # APK generado en: frontend\android\app\build\outputs\apk\debug\app-debug.apk
+  ```
+
