@@ -1761,6 +1761,8 @@ body,
 .custom-route-badge {
   background: transparent;
   border: none;
+  pointer-events: auto !important;
+  touch-action: manipulation;
 }
 
 .route-time-pill {
@@ -1777,6 +1779,9 @@ body,
   white-space: nowrap;
   cursor: pointer;
   line-height: 1.15;
+  pointer-events: auto;
+  touch-action: manipulation;
+  font-family: inherit;
 }
 
 .route-time-pill strong {

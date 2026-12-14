@@ -11,6 +11,7 @@ import {
 } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet-rotate';
+import { API_BASE } from '../services/api';
 import {
   bearingDegrees,
   computePolylineLengthMeters,
@@ -751,7 +752,7 @@ export default function RadarMap({
           url={
             tomtom.enabled && tomtom.tileUrl
               ? tomtom.tileUrl
-              : `${import.meta.env.VITE_API_BASE_URL || '/api'}/traffic/tile/{z}/{x}/{y}.png`
+              : `${API_BASE}/traffic/tile/{z}/{x}/{y}.png`
           }
           opacity={0.85}
           maxZoom={19}
@@ -914,19 +915,91 @@ export default function RadarMap({
               order="back"
               orderKey={`${selectedRouteIdx}-${route?.distanceKm || 0}`}
               positions={alt.polyline}
-              pathOptions={{ color: '#ffffff', weight: 7, opacity: 0.75 }}
+              pathOptions={{ color: '#ffffff', weight: 8, opacity: 0.9 }}
               eventHandlers={{ click: () => onSelectRoute?.(idx) }}
             />
             <OrderedPolyline
               order="back"
               orderKey={`${selectedRouteIdx}-${route?.distanceKm || 0}`}
               positions={alt.polyline}
-              pathOptions={{ color: '#64748b', weight: 4, opacity: 0.88, dashArray: '8 8' }}
+              pathOptions={{ color: '#475569', weight: 4.5, opacity: 0.9, dashArray: '8 6' }}
               eventHandlers={{ click: () => onSelectRoute?.(idx) }}
             />
           </Fragment>
         );
       })}
+
+      {/* Etiquetas flotantes clicables con tiempo y km de cada ruta (siempre encima de los íconos y separadas entre sí) */}
+      {!tripActive &&
+        routeAlternatives.length > 0 &&
+        (() => {
+          const placedPositions = [];
+          const candidateRatios = [0.5, 0.32, 0.68, 0.22, 0.78, 0.42, 0.58];
+
+          return routeAlternatives.map((alt, idx) => {
+            const pts = alt?.polyline;
+            if (!pts || pts.length < 2) return null;
+
+            let bestPos = pts[Math.floor(pts.length * 0.5)];
+            if (placedPositions.length > 0) {
+              let bestScore = -1;
+              for (const ratio of candidateRatios) {
+                const i = Math.min(pts.length - 1, Math.max(0, Math.floor(pts.length * ratio)));
+                const cand = pts[i];
+                let minDistSq = Infinity;
+                for (const prev of placedPositions) {
+                  const dLat = cand[0] - prev[0];
+                  const dLng = cand[1] - prev[1];
+                  const dSq = dLat * dLat + dLng * dLng;
+                  if (dSq < minDistSq) minDistSq = dSq;
+                }
+                if (minDistSq > bestScore) {
+                  bestScore = minDistSq;
+                  bestPos = cand;
+                }
+              }
+            }
+            placedPositions.push(bestPos);
+
+            const isSelected = idx === selectedRouteIdx;
+            const modeEmoji =
+              alt.travelMode === 'bus' ? '🚌' : alt.travelMode === 'walking' ? '🚶' : '🚗';
+            const badgeIcon = L.divIcon({
+              className: 'custom-route-badge',
+              html: `<button type="button" class="route-time-pill ${isSelected ? 'selected' : ''}"><strong>${modeEmoji} ${formatDuration(alt.durationMin)}</strong><span>${alt.distanceKm} km</span></button>`,
+              iconSize: [96, 36],
+              iconAnchor: [48, 18],
+            });
+            return (
+              <Marker
+                key={`route-badge-${idx}-${isSelected ? 'sel' : 'alt'}-${alt.durationMin}`}
+                position={bestPos}
+                icon={badgeIcon}
+                interactive={true}
+                bubblingMouseEvents={false}
+                zIndexOffset={isSelected ? 1900 : 1700}
+                eventHandlers={{
+                  add: (e) => {
+                    const el = e.target.getElement?.();
+                    if (el) {
+                      L.DomEvent.disableClickPropagation(el);
+                      el.style.pointerEvents = 'auto';
+                      el.onclick = (ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        onSelectRoute?.(idx);
+                      };
+                    }
+                  },
+                  click: (e) => {
+                    L.DomEvent.stopPropagation(e);
+                    onSelectRoute?.(idx);
+                  },
+                }}
+              />
+            );
+          });
+        })()}
 
       {/* Ruta activa (encima de las rutas grises, pero debajo de todos los iconos de peajes/cámaras/etc.) */}
       {route?.polyline && (

@@ -1,4 +1,4 @@
-import { ingestLearnedRoad, lookupLearnedRoad } from './api';
+import { API_BASE, ingestLearnedRoad, lookupLearnedRoad } from './api';
 
 /**
  * Servicios de geocodificación (Nominatim OSM), enrutamiento (OSRM) y cálculo GPS.
@@ -40,7 +40,7 @@ function findBlockedHits(polyline, closedList, origin, destination) {
     ) {
       continue;
     }
-    if (distanceToPolylineMeters({ lat, lng }, polyline) <= 65) {
+    if (distanceToPolylineMeters({ lat, lng }, polyline) <= 25) {
       hits.push(inc);
     }
   }
@@ -149,7 +149,7 @@ function classifyTrafficLevel(delayMin) {
 }
 
 async function fetchTomTomLiveRoutes(origin, destination, travelMode) {
-  const apiBase = import.meta.env.VITE_API_BASE_URL || '/api';
+  const apiBase = API_BASE;
   const params = new URLSearchParams({
     originLat: String(origin.lat),
     originLng: String(origin.lng),
@@ -251,7 +251,7 @@ async function queryOsrmWaypoints(waypoints, alternatives = false, profile = 'dr
 }
 
 async function fetchLearnedRouteTemplates(origin, destination, userEmail = '') {
-  const apiBase = import.meta.env.VITE_API_BASE_URL || '/api';
+  const apiBase = API_BASE;
   const params = new URLSearchParams({
     originLat: String(origin.lat),
     originLng: String(origin.lng),

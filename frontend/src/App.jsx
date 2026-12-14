@@ -364,6 +364,16 @@ export default function App() {
   const [savedPlaces, setSavedPlaces] = useState(() => loadSavedPlaces());
   const [timeline, setTimeline] = useState(() => loadVisitTimeline());
   const [gmailAccount, setGmailAccount] = useState(() => loadGmailAccount());
+  const [gmailOnboardingOpen, setGmailOnboardingOpen] = useState(() => {
+    try {
+      return !loadGmailAccount()?.email && !localStorage.getItem('fade.gmailOnboardingDone');
+    } catch {
+      return false;
+    }
+  });
+  const [onboardingEmail, setOnboardingEmail] = useState('');
+  const [onboardingBusy, setOnboardingBusy] = useState(false);
+  const [onboardingError, setOnboardingError] = useState('');
   const [syncingPlaces, setSyncingPlaces] = useState(false);
   const skipAutoSyncRef = useRef(true);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
@@ -648,6 +658,57 @@ export default function App() {
     clearGmailAccount();
     setGmailAccount(null);
     showToast('Correo desvinculado de este dispositivo');
+  };
+
+  const hasNativeGooglePicker = Boolean(window.Capacitor?.Plugins?.DeviceAccount?.pickGoogleAccount);
+
+  const completeGmailOnboarding = async (email) => {
+    const clean = String(email || '').trim().toLowerCase();
+    if (!clean || !clean.includes('@')) {
+      setOnboardingError('Ingresa o selecciona un correo Gmail válido.');
+      return;
+    }
+    setOnboardingBusy(true);
+    setOnboardingError('');
+    try {
+      await handleConnectGmail(clean);
+      try {
+        localStorage.setItem('fade.gmailOnboardingDone', '1');
+      } catch {
+        // Ignorar
+      }
+      setGmailOnboardingOpen(false);
+    } catch (err) {
+      setOnboardingError(err?.message || 'No se pudo conectar el correo.');
+    } finally {
+      setOnboardingBusy(false);
+    }
+  };
+
+  const handlePickDeviceGmail = async () => {
+    const plugin = window.Capacitor?.Plugins?.DeviceAccount;
+    if (!plugin?.pickGoogleAccount) return;
+    setOnboardingBusy(true);
+    setOnboardingError('');
+    try {
+      const res = await plugin.pickGoogleAccount();
+      if (res?.email) {
+        await completeGmailOnboarding(res.email);
+      }
+    } catch (err) {
+      setOnboardingError(err?.message || 'No se pudo leer la cuenta del dispositivo.');
+    } finally {
+      setOnboardingBusy(false);
+    }
+  };
+
+  const dismissGmailOnboarding = () => {
+    try {
+      localStorage.setItem('fade.gmailOnboardingDone', '1');
+    } catch {
+      // Ignorar
+    }
+    setGmailOnboardingOpen(false);
   };
 
   const handleRequestGps = async () => {
@@ -4397,6 +4458,67 @@ export default function App() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {gmailOnboardingOpen && !gmailAccount?.email && (
+        <div className="modal-backdrop">
+          <div className="trip-rating-modal" role="dialog" aria-label="Conectar cuenta Gmail">
+            <div className="trip-rating-badge">
+              <ShieldAlert size={26} />
+            </div>
+            <h3>Bienvenido a FADE</h3>
+            <p className="trip-rating-dest">Frecuencia de Alerta y Detección Exacta</p>
+            <p className="trip-rating-sub">
+              Conecta el correo Gmail de tu dispositivo para sincronizar Mi Casa, Mi Trabajo,
+              favoritos y reportes entre tu celular, tablet y PC.
+            </p>
+
+            {hasNativeGooglePicker && (
+              <button
+                type="button"
+                className="btn-primary trip-rating-submit"
+                disabled={onboardingBusy}
+                onClick={handlePickDeviceGmail}
+              >
+                {onboardingBusy ? 'Conectando...' : '📧 Elegir Gmail de este dispositivo'}
+              </button>
+            )}
+
+            <form
+              style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '8px' }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                completeGmailOnboarding(onboardingEmail);
+              }}
+            >
+              <input
+                type="email"
+                className="trip-rating-comment"
+                placeholder="tucorreo@gmail.com"
+                autoComplete="email"
+                value={onboardingEmail}
+                onChange={(e) => setOnboardingEmail(e.target.value)}
+              />
+              {onboardingError && <p className="error-text">{onboardingError}</p>}
+              <button
+                type="submit"
+                className={hasNativeGooglePicker ? 'btn-secondary' : 'btn-primary trip-rating-submit'}
+                disabled={onboardingBusy}
+              >
+                {onboardingBusy ? 'Sincronizando...' : 'Conectar correo Gmail'}
+              </button>
+            </form>
+
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ width: '100%' }}
+              onClick={dismissGmailOnboarding}
+            >
+              Ahora no
+            </button>
+          </div>
         </div>
       )}
     </div>

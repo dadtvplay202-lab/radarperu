@@ -33,7 +33,24 @@ export function unlockVoiceGuidance() {
 }
 
 export function speakSpanish(text, { interrupt = false } = {}) {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text) {
+  if (typeof window === 'undefined' || !text) {
+    return;
+  }
+
+  // En el APK Android (Capacitor), usar el motor nativo TextToSpeech de Android
+  // porque Android WebView no reproduce window.speechSynthesis
+  const nativeVoice = window.Capacitor?.Plugins?.NativeVoice;
+  if (nativeVoice?.speak) {
+    try {
+      window.dispatchEvent(new CustomEvent(VOICE_STARTED_EVENT, { detail: text }));
+      nativeVoice.speak({ text, interrupt: Boolean(interrupt) }).catch(() => {});
+      return;
+    } catch {
+      // Continuar al respaldo web si falla
+    }
+  }
+
+  if (!('speechSynthesis' in window)) {
     return;
   }
 

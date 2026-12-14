@@ -4,7 +4,7 @@ const IS_NATIVE_APK =
     window.location.protocol === 'capacitor:' ||
     (window.location.hostname === 'localhost' && !window.location.port));
 
-const API_BASE =
+export const API_BASE =
   import.meta.env.VITE_API_BASE_URL ||
   (IS_NATIVE_APK ? 'https://radarperu.dadtvplay.com/api' : '/api');
 

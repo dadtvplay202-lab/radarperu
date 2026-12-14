@@ -7,6 +7,7 @@
  * - Normalización de abreviaturas (Av., Jr., Psje.), tildes y mayúsculas.
  * - Ranking por relevancia, número de puerta y cercanía; sin duplicados.
  */
+import { API_BASE } from './api';
 import { haversineMeters } from './navigation';
 
 const LIMA = { lat: -12.046374, lng: -77.042793 };
@@ -307,7 +308,7 @@ async function searchOverpassPoi(query, bias) {
 /* ------------------------------------------------------------------ */
 
 async function searchTomTom(query, bias) {
-  const apiBase = import.meta.env.VITE_API_BASE_URL || '/api';
+  const apiBase = API_BASE;
   const params = new URLSearchParams({
     q: query,
     lat: String(bias?.lat ?? LIMA.lat),
