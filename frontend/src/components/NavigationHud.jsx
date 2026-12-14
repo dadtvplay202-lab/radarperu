@@ -151,16 +151,16 @@ export default function NavigationHud({
     };
   }, []);
 
-  // Mostrar la tarjeta de ruta al cambiar ruta/indicación y ocultarla automáticamente a los 10 s
+  // Mostrar la tarjeta de ruta SOLO cuando el viaje ha iniciado (tripActive)
   useEffect(() => {
-    if (!route) {
+    if (!tripActive || !route) {
       setRouteBarVisible(false);
       return undefined;
     }
     setRouteBarVisible(true);
     const timer = setTimeout(() => setRouteBarVisible(false), 10_000);
     return () => clearTimeout(timer);
-  }, [route, stepIndex, nextStep?.instruction]);
+  }, [tripActive, route, stepIndex, nextStep?.instruction]);
 
   const speedKmh = userPosition?.speedKmh ?? 0;
   const isSpeeding = gpsActive && activeSpeedLimit > 0 && speedKmh > activeSpeedLimit;
@@ -221,16 +221,16 @@ export default function NavigationHud({
         </div>
       )}
 
-      {spokenMessage && !isSpeeding && !showControlCard && !trafficAlert && (
+      {tripActive && spokenMessage && !isSpeeding && !showControlCard && !trafficAlert && (
         <SwipeDismissBar onDismiss={() => setSpokenMessage('')}>
           <div className="hud-instruction">{spokenMessage}</div>
         </SwipeDismissBar>
       )}
 
-      {/* Indicaciones de ruta (deslizable / cerrable y se oculta a los 10 s) */}
-      {route && routeBarVisible && (
+      {/* Indicaciones de ruta (solo visibles cuando se ha iniciado el viaje) */}
+      {tripActive && route && routeBarVisible && (
         <SwipeDismissBar onDismiss={() => setRouteBarVisible(false)}>
-          {!tripActive && !spokenMessage && (
+          {!spokenMessage && (
             <div className="hud-instruction">
               <Navigation size={18} />
               <div>
