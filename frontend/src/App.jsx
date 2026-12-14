@@ -1417,7 +1417,7 @@ export default function App() {
       trafficDismissTimerRef.current = null;
     }, 30000);
 
-    if (voiceAlerts) {
+    if (tripActive && voiceAlerts) {
       const catNames = {
         road_closed: 'Vía cerrada',
         accident: 'Accidente en la vía',
@@ -1489,9 +1489,9 @@ export default function App() {
     return step;
   }, [route, activeStepIdx, gpsActive, userPosition]);
 
-  // Avisos de voz sincronizados a la distancia REAL hasta la maniobra (giro / vuelta en U)
+  // Avisos de voz sincronizados a la distancia REAL hasta la maniobra (solo cuando el viaje ha iniciado)
   useEffect(() => {
-    if (!gpsActive || !voiceAlerts || !userPosition || !route?.steps?.length) return;
+    if (!tripActive || !gpsActive || !voiceAlerts || !userPosition || !route?.steps?.length) return;
     const step = route.steps[activeStepIdx];
     if (!step?.location || step.maneuverType === 'depart') return;
 
@@ -1529,7 +1529,7 @@ export default function App() {
         speakSpanish(formatApproachVoice(step, dist, 'pre'));
       }
     }
-  }, [gpsActive, voiceAlerts, userPosition, route, activeStepIdx]);
+  }, [tripActive, gpsActive, voiceAlerts, userPosition, route, activeStepIdx]);
 
   // Avance secuencial exacto de indicaciones cuando el auto llega o pasa cada maniobra
   useEffect(() => {
@@ -1912,7 +1912,7 @@ export default function App() {
             const firstHit = computed.blockedHits[0];
             const detail = firstHit.description || firstHit.road_name || 'sin paso';
             showToast(`⛔ Alerta: vía cerrada en tu ruta (${detail})`);
-            if (voiceAlerts) {
+            if (tripActive && voiceAlerts) {
               speakSpanish(`Atención, hay una vía cerrada en tu ruta: ${detail}.`, {
                 interrupt: true,
               });
