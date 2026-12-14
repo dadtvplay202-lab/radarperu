@@ -524,7 +524,9 @@ function MapController({
     map.on('zoomstart', onUserZoomStart);
     map.on('zoomend', onUserZoomStart);
     container.addEventListener('wheel', markUserInteraction, { passive: true });
+    container.addEventListener('touchstart', markUserInteraction, { passive: true });
     container.addEventListener('touchmove', markUserInteraction, { passive: true });
+    container.addEventListener('pointerdown', markUserInteraction, { passive: true });
 
     return () => {
       clearRecenterTimer();
@@ -534,7 +536,9 @@ function MapController({
       map.off('zoomstart', onUserZoomStart);
       map.off('zoomend', onUserZoomStart);
       container.removeEventListener('wheel', markUserInteraction);
+      container.removeEventListener('touchstart', markUserInteraction);
       container.removeEventListener('touchmove', markUserInteraction);
+      container.removeEventListener('pointerdown', markUserInteraction);
     };
   }, [map]);
 
@@ -604,7 +608,12 @@ function MapController({
   useEffect(() => {
     if (routePolyline && routePolyline.length > 1 && !followGps && !tripActive) {
       isProgrammaticMoveRef.current = true;
-      map.fitBounds(routePolyline, { padding: [48, 48] });
+      map.fitBounds(routePolyline, {
+        paddingTopLeft: [22, 74],
+        paddingBottomRight: [22, 132],
+        maxZoom: 17,
+        animate: true,
+      });
       setTimeout(() => {
         isProgrammaticMoveRef.current = false;
       }, 450);
@@ -728,6 +737,8 @@ export default function RadarMap({
     <MapContainer
       center={[center.lat, center.lng]}
       zoom={13}
+      zoomSnap={0.25}
+      zoomDelta={0.5}
       className="radar-map"
       zoomControl={false}
       rotate={true}
@@ -975,6 +986,7 @@ export default function RadarMap({
                 key={`route-badge-${idx}-${isSelected ? 'sel' : 'alt'}-${alt.durationMin}`}
                 position={bestPos}
                 icon={badgeIcon}
+                pane="popupPane"
                 interactive={true}
                 bubblingMouseEvents={false}
                 zIndexOffset={isSelected ? 1900 : 1700}
