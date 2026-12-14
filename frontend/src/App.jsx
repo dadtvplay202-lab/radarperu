@@ -1702,6 +1702,30 @@ export default function App() {
     return true;
   }, [origin, showToast]);
 
+  // Activar GPS y centrar el mapa automáticamente al abrir el APK o la web
+  const autoGpsStartedRef = useRef(false);
+  useEffect(() => {
+    if (autoGpsStartedRef.current) return;
+    autoGpsStartedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const hasSharedTarget = Boolean(
+      (params.get('lat') && params.get('lng')) ||
+        params.get('share_url') ||
+        params.get('share_text') ||
+        params.get('link') ||
+        params.get('url') ||
+        params.get('q')
+    );
+    if (startGpsWatch()) {
+      if (hasSharedTarget) {
+        setFollowGps(false);
+      } else {
+        setFollowGps(true);
+        setRecenterGpsKey((k) => k + 1);
+      }
+    }
+  }, [startGpsWatch]);
+
   const toggleGps = () => {
     if (gpsActive) {
       if (watchIdRef.current !== null) {
