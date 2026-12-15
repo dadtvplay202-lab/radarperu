@@ -4,6 +4,14 @@
 let silentAudioEl = null;
 let silentBlobUrl = null;
 let keepAliveActive = false;
+let nativeLocationListenerRegistered = false;
+let nativeLocationCallback = null;
+let lastNativeUpdateAt = 0;
+
+function getNativeBgNav() {
+  if (typeof window === 'undefined') return null;
+  return window.Capacitor?.Plugins?.BackgroundNavigation || null;
+}
 
 function buildSilentWavBlobUrl() {
   if (silentBlobUrl) return silentBlobUrl;
@@ -44,9 +52,40 @@ export function requestBackgroundNotifications() {
   }
 }
 
-export function startBackgroundSession({ subtitle = 'GPS y alertas de radar activos', onStop } = {}) {
+export function startBackgroundSession({
+  subtitle = 'GPS y alertas de radar activos',
+  onStop,
+  onNativeLocation,
+} = {}) {
   if (typeof window === 'undefined') return;
   keepAliveActive = true;
+
+  if (typeof onNativeLocation === 'function') {
+    nativeLocationCallback = onNativeLocation;
+  }
+
+  // En APK Android (Capacitor), iniciar Foreground Service real de ubicación (LocationManager + WakeLock)
+  const nativeBg = getNativeBgNav();
+  if (nativeBg?.start) {
+    try {
+      if (!nativeLocationListenerRegistered && typeof nativeBg.addListener === 'function') {
+        nativeLocationListenerRegistered = true;
+        nativeBg.addListener('location', (loc) => {
+          if (typeof nativeLocationCallback === 'function' && loc) {
+            nativeLocationCallback(loc);
+          }
+        });
+      }
+      nativeBg
+        .start({
+          title: 'FADE • Navegación GPS activa',
+          subtitle,
+        })
+        .catch(() => {});
+    } catch {
+      // Continuar con respaldo web
+    }
+  }
 
   try {
     if (!silentAudioEl) {
@@ -90,11 +129,27 @@ export function startBackgroundSession({ subtitle = 'GPS y alertas de radar acti
 }
 
 export function updateBackgroundStatus(subtitle) {
-  if (!keepAliveActive || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+  if (!keepAliveActive || typeof navigator === 'undefined') return;
+  const text = subtitle || 'GPS y alertas de radar activos';
+
+  const nativeBg = getNativeBgNav();
+  if (nativeBg?.update) {
+    const now = Date.now();
+    if (now - lastNativeUpdateAt >= 3000) {
+      lastNativeUpdateAt = now;
+      try {
+        nativeBg.update({ title: 'FADE • Navegación GPS activa', subtitle: text }).catch(() => {});
+      } catch {
+        // Ignorar
+      }
+    }
+  }
+
+  if (!('mediaSession' in navigator)) return;
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: 'Radar Perú GPS',
-      artist: subtitle || 'GPS y alertas de radar activos',
+      title: 'FADE GPS',
+      artist: text,
       album: 'Navegación en segundo plano',
     });
   } catch {
@@ -104,6 +159,15 @@ export function updateBackgroundStatus(subtitle) {
 
 export function stopBackgroundSession() {
   keepAliveActive = false;
+  nativeLocationCallback = null;
+  const nativeBg = getNativeBgNav();
+  if (nativeBg?.stop) {
+    try {
+      nativeBg.stop().catch(() => {});
+    } catch {
+      // Ignorar
+    }
+  }
   if (silentAudioEl) {
     try {
       silentAudioEl.pause();

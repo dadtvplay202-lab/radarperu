@@ -18,6 +18,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(DeviceAccountPlugin.class);
         registerPlugin(NativeVoicePlugin.class);
+        registerPlugin(BackgroundNavigationPlugin.class);
         super.onCreate(savedInstanceState);
 
         // Respetar siempre la barra de estado superior y los botones inferiores de Android
@@ -42,6 +43,26 @@ public class MainActivity extends BridgeActivity {
         }
 
         handleLocationIntent(getIntent());
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        // Si hay navegación GPS activa en segundo plano, mantener el WebView despierto
+        // para seguir procesando velocidad, giros y avisos de voz con pantalla bloqueada u otra app.
+        if (NavigationForegroundService.isRunning() && this.bridge != null && this.bridge.getWebView() != null) {
+            this.bridge.getWebView().onResume();
+            this.bridge.getWebView().resumeTimers();
+        }
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        if (NavigationForegroundService.isRunning() && this.bridge != null && this.bridge.getWebView() != null) {
+            this.bridge.getWebView().onResume();
+            this.bridge.getWebView().resumeTimers();
+        }
     }
 
     @Override

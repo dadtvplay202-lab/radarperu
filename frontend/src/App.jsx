@@ -1626,6 +1626,65 @@ export default function App() {
     }
   }, [gpsActive, userPosition, drivingMode, showToast]);
 
+  const processGpsReading = useCallback(
+    ({ lat, lng, accuracy = 25, speedMs = 0, rawHeading = null }) => {
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      const prev = lastGpsPointRef.current;
+
+      // Descartar lecturas muy imprecisas (> 65 m) si ya tenemos posición previa
+      if (prev && accuracy > 65) {
+        return;
+      }
+
+      const movedMeters = prev ? haversineMeters(prev.lat, prev.lng, lat, lng) : Infinity;
+      const speedKmh = speedMs && speedMs > 0 ? Math.round(speedMs * 3.6) : 0;
+
+      // Evitar temblor del punto azul cuando está detenido
+      if (prev && movedMeters < 4 && speedKmh < 2) {
+        return;
+      }
+
+      // Si el dispositivo no reporta heading, calcularlo por desplazamiento real (>= 6 m)
+      let heading =
+        typeof rawHeading === 'number' && !Number.isNaN(rawHeading) ? rawHeading : null;
+      if (heading === null && prev && movedMeters >= 6) {
+        heading = bearingDegrees(prev.lat, prev.lng, lat, lng);
+      } else if (heading === null && prev) {
+        heading = prev.heading;
+      }
+
+      const coords = {
+        lat,
+        lng,
+        accuracy,
+        heading,
+        speedKmh,
+        label: 'Mi ubicación GPS',
+      };
+      lastGpsPointRef.current = coords;
+      setUserPosition(coords);
+      if (!origin) {
+        setOrigin(coords);
+        setOriginQuery('Mi ubicación GPS');
+      }
+    },
+    [origin]
+  );
+
+  const handleNativeBgLocation = useCallback(
+    (loc) => {
+      if (!loc) return;
+      processGpsReading({
+        lat: Number(loc.lat),
+        lng: Number(loc.lng),
+        accuracy: Number(loc.accuracy ?? 25),
+        speedMs: Number(loc.speed ?? 0),
+        rawHeading: typeof loc.heading === 'number' ? loc.heading : null,
+      });
+    },
+    [processGpsReading]
+  );
+
   const startGpsWatch = useCallback(() => {
     if (!('geolocation' in navigator)) {
       showToast('Este dispositivo no soporta geolocalización GPS');
@@ -1642,51 +1701,16 @@ export default function App() {
 
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
-        const accuracy = pos.coords.accuracy ?? 999;
-        const prev = lastGpsPointRef.current;
-
-        // Descartar lecturas muy imprecisas (> 65 m) si ya tenemos posición previa
-        if (prev && accuracy > 65) {
-          return;
-        }
-
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        const movedMeters = prev ? haversineMeters(prev.lat, prev.lng, lat, lng) : Infinity;
-
-        const speedMs = pos.coords.speed;
-        const speedKmh = speedMs && speedMs > 0 ? Math.round(speedMs * 3.6) : 0;
-
-        // Evitar temblor del punto azul cuando está detenido
-        if (prev && movedMeters < 4 && speedKmh < 2) {
-          return;
-        }
-
-        // Si el dispositivo no reporta heading, calcularlo por desplazamiento real (>= 6 m)
-        let heading =
-          typeof pos.coords.heading === 'number' && !Number.isNaN(pos.coords.heading)
-            ? pos.coords.heading
-            : null;
-        if (heading === null && prev && movedMeters >= 6) {
-          heading = bearingDegrees(prev.lat, prev.lng, lat, lng);
-        } else if (heading === null && prev) {
-          heading = prev.heading;
-        }
-
-        const coords = {
-          lat,
-          lng,
-          accuracy,
-          heading,
-          speedKmh,
-          label: 'Mi ubicación GPS',
-        };
-        lastGpsPointRef.current = coords;
-        setUserPosition(coords);
-        if (!origin) {
-          setOrigin(coords);
-          setOriginQuery('Mi ubicación GPS');
-        }
+        processGpsReading({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: pos.coords.accuracy ?? 999,
+          speedMs: pos.coords.speed ?? 0,
+          rawHeading:
+            typeof pos.coords.heading === 'number' && !Number.isNaN(pos.coords.heading)
+              ? pos.coords.heading
+              : null,
+        });
       },
       (err) => {
         setGpsActive(false);
@@ -1700,7 +1724,7 @@ export default function App() {
       }
     );
     return true;
-  }, [origin, showToast]);
+  }, [processGpsReading, showToast]);
 
   // Activar GPS y centrar el mapa automáticamente al abrir el APK o la web
   const autoGpsStartedRef = useRef(false);
@@ -1717,6 +1741,10 @@ export default function App() {
         params.get('q')
     );
     if (startGpsWatch()) {
+      startBackgroundSession({
+        subtitle: 'GPS y alertas de radar activos',
+        onNativeLocation: handleNativeBgLocation,
+      });
       if (hasSharedTarget) {
         setFollowGps(false);
       } else {
@@ -1724,7 +1752,7 @@ export default function App() {
         setRecenterGpsKey((k) => k + 1);
       }
     }
-  }, [startGpsWatch]);
+  }, [startGpsWatch, handleNativeBgLocation]);
 
   const toggleGps = () => {
     if (gpsActive) {
@@ -1742,6 +1770,7 @@ export default function App() {
     if (startGpsWatch()) {
       startBackgroundSession({
         subtitle: 'GPS y alertas de radar activos',
+        onNativeLocation: handleNativeBgLocation,
         onStop: () => {
           if (watchIdRef.current !== null) {
             navigator.geolocation.clearWatch(watchIdRef.current);
@@ -1758,7 +1787,10 @@ export default function App() {
   const handleCenterGps = () => {
     if (!gpsActive) {
       if (startGpsWatch()) {
-        startBackgroundSession({ subtitle: 'GPS y alertas de radar activos' });
+        startBackgroundSession({
+          subtitle: 'GPS y alertas de radar activos',
+          onNativeLocation: handleNativeBgLocation,
+        });
       }
       return;
     }
@@ -1804,6 +1836,7 @@ export default function App() {
       subtitle: destination?.label
         ? `En ruta hacia ${destination.label}`
         : 'Viaje en curso • Alertas activas',
+      onNativeLocation: handleNativeBgLocation,
       onStop: () => {
         stopBackgroundSession();
         setTripActive(false);
@@ -1836,14 +1869,16 @@ export default function App() {
     showToast('Viaje en pausa');
   };
 
-  // Actualizar estado en pantalla bloqueada (Media Session) mientras el GPS está activo
+  // Actualizar estado en pantalla bloqueada y notificación nativa mientras el GPS está activo
   useEffect(() => {
     if (!gpsActive) return;
     const spd = userPosition?.speedKmh ?? 0;
     const lim = activeSpeedLimit > 0 ? ` • Máx ${activeSpeedLimit} km/h` : '';
-    const suffix = tripActive && destination?.label ? ` • ${destination.label}` : '';
-    updateBackgroundStatus(`${spd} km/h${lim}${suffix}`);
-  }, [gpsActive, tripActive, userPosition?.speedKmh, activeSpeedLimit, destination?.label]);
+    const nextStep = tripActive && route?.steps?.[activeStepIdx];
+    const turnHint = nextStep?.instruction ? ` • ${nextStep.instruction}` : '';
+    const suffix = !turnHint && tripActive && destination?.label ? ` • ${destination.label}` : '';
+    updateBackgroundStatus(`${spd} km/h${lim}${turnHint}${suffix}`);
+  }, [gpsActive, tripActive, userPosition?.speedKmh, activeSpeedLimit, route, activeStepIdx, destination?.label]);
 
   useEffect(() => {
     return () => {
@@ -2405,7 +2440,13 @@ export default function App() {
   const handleSearchPlace = async (target, e) => {
     e.preventDefault();
     typingRef.current = null;
-    const places = await runSearch(target, target === 'origin' ? originQuery : destQuery, { explicit: true });
+    const rawQuery = (target === 'origin' ? originQuery : destQuery).trim();
+    const norm = rawQuery.toLowerCase();
+    if (norm === 'tu ubicación' || norm === 'tu ubicacion' || norm === 'mi ubicación gps' || norm === 'mi ubicacion gps') {
+      await handleSelectCurrentLocation(target);
+      return;
+    }
+    const places = await runSearch(target, rawQuery, { explicit: true });
     if (places?.length === 1 && !typingRef.current) {
       if (target === 'origin') handleSelectOrigin(places[0]);
       else handleSelectDestination(places[0]);
@@ -2435,6 +2476,9 @@ export default function App() {
   };
 
   const handleSelectCurrentLocation = async (target) => {
+    typingRef.current = null;
+    searchSeqRef.current += 1; // cancelar cualquier búsqueda en curso para que no muestre "Sin resultados"
+    setSearchingTarget(null);
     setOriginResults([]);
     setDestResults([]);
     setSearchNote('');
@@ -3506,32 +3550,6 @@ export default function App() {
               <MapPin size={13} />
               <span>Abrir enlace de Google Maps / Waze</span>
             </button>
-
-            {destination && (
-              <div className="share-place-row">
-                <button
-                  type="button"
-                  className="btn-share-chip wa"
-                  onClick={() => handleSharePlace(destination, 'whatsapp')}
-                >
-                  WhatsApp
-                </button>
-                <button
-                  type="button"
-                  className="btn-share-chip"
-                  onClick={() => handleSharePlace(destination, 'copy')}
-                >
-                  Copiar link
-                </button>
-                <button
-                  type="button"
-                  className="btn-share-chip"
-                  onClick={() => handleSharePlace(destination, 'auto')}
-                >
-                  Compartir
-                </button>
-              </div>
-            )}
           </div>
 
           {routeError && <p className="error-text">{routeError}</p>}

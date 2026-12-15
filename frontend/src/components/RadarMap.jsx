@@ -933,18 +933,19 @@ export default function RadarMap({
         if (idx === selectedRouteIdx || !alt?.polyline?.length) return null;
         return (
           <Fragment key={`alt-route-${idx}`}>
+            {/* Relleno celeste visible; al enviarse atrás primero y el borde oscuro después, el borde queda debajo */}
             <OrderedPolyline
               order="back"
               orderKey={`${selectedRouteIdx}-${route?.distanceKm || 0}`}
               positions={alt.polyline}
-              pathOptions={{ color: '#ffffff', weight: 8, opacity: 0.9 }}
+              pathOptions={{ color: '#93c5fd', weight: 5.5, opacity: 0.95 }}
               eventHandlers={{ click: () => onSelectRoute?.(idx) }}
             />
             <OrderedPolyline
               order="back"
               orderKey={`${selectedRouteIdx}-${route?.distanceKm || 0}`}
               positions={alt.polyline}
-              pathOptions={{ color: '#475569', weight: 4.5, opacity: 0.9, dashArray: '8 6' }}
+              pathOptions={{ color: '#334155', weight: 9, opacity: 0.9 }}
               eventHandlers={{ click: () => onSelectRoute?.(idx) }}
             />
           </Fragment>
@@ -986,11 +987,12 @@ export default function RadarMap({
             const isSelected = idx === selectedRouteIdx;
             const modeEmoji =
               alt.travelMode === 'bus' ? '🚌' : alt.travelMode === 'walking' ? '🚶' : '🚗';
+            const placeLeft = idx % 2 === 1;
             const badgeIcon = L.divIcon({
               className: 'custom-route-badge',
               html: `<button type="button" class="route-time-pill ${isSelected ? 'selected' : ''}"><strong>${modeEmoji} ${formatDuration(alt.durationMin)}</strong><span>${alt.distanceKm} km</span></button>`,
-              iconSize: [96, 36],
-              iconAnchor: [48, 18],
+              iconSize: [72, 26],
+              iconAnchor: placeLeft ? [82, 13] : [-10, 13],
             });
             return (
               <Marker
