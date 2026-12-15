@@ -1816,13 +1816,15 @@ export default function App() {
       dest: destination,
       saved: false,
     };
+    drivingDismissedRef.current = false;
     setTripActive(true);
+    setDrivingMode(true);
     setFollowGps(true);
     setAutoRotateGps(true);
     setVoiceAlerts(true);
     setMenuOpen(false);
     setMobileSheetOpen(false);
-    showToast('Viaje iniciado — ¡Buen camino!');
+    showToast('Modo Conducción manos libres activado — ¡Buen camino!');
     const firstStep = route.steps?.[activeStepIdx];
     const intro = firstStep ? formatStepForVoice(firstStep) : '';
     speakSpanish(`Viaje iniciado. ${intro}`, { interrupt: true });
@@ -1830,6 +1832,7 @@ export default function App() {
 
   const handleStopTrip = () => {
     setTripActive(false);
+    setDrivingMode(false);
     showToast('Viaje en pausa');
   };
 
