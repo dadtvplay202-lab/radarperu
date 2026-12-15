@@ -2182,6 +2182,10 @@ export default function App() {
     setDestQuery('');
     setActiveStepIdx(0);
     routeProgressIdxRef.current = 0;
+    setFollowGps(true);
+    setTimeout(() => {
+      setRecenterGpsKey((k) => k + 1);
+    }, 180);
   }, []);
 
   const handleSubmitTripRating = async (e) => {
@@ -4277,25 +4281,27 @@ export default function App() {
           </button>
         </div>
 
-        {/* Barra inferior de botones grandes para Modo Conducción */}
+        {/* Barra inferior de botones solo íconos para Modo Conducción */}
         {drivingMode && (
           <div className="driving-dock">
             <button
               type="button"
               className={`driving-btn ${voiceAlerts ? 'active' : ''}`}
               onClick={() => setVoiceAlerts((v) => !v)}
+              aria-label={voiceAlerts ? 'Silenciar voz' : 'Activar voz'}
+              title={voiceAlerts ? 'Voz ON' : 'Voz OFF'}
             >
               {voiceAlerts ? <Volume2 size={24} /> : <VolumeX size={24} />}
-              <span>{voiceAlerts ? 'Voz ON' : 'Voz OFF'}</span>
             </button>
 
             <button
               type="button"
               className={`driving-btn ${isRecordingVoice ? 'exit' : 'primary'}`}
               onClick={toggleVoiceRecording}
+              aria-label={isRecordingVoice ? 'Enviar audio' : 'Grabar reporte de voz'}
+              title={isRecordingVoice ? 'Enviar audio' : 'Grabar voz'}
             >
               {isRecordingVoice ? <Square size={22} /> : <Mic size={24} />}
-              <span>{isRecordingVoice ? 'Enviar audio' : 'Grabar voz'}</span>
             </button>
 
             <button
@@ -4309,22 +4315,27 @@ export default function App() {
                   showToast('Toca el mapa para reportar');
                 }
               }}
+              aria-label="Reportar en el mapa"
+              title="Reportar"
             >
               <MapPinPlus size={24} />
-              <span>Reportar</span>
             </button>
 
             <button
               type="button"
               className="driving-btn exit"
               onClick={() => {
+                stopBackgroundSession();
                 drivingDismissedRef.current = true;
-                setDrivingMode(false);
-                showToast('Modo Conducción cerrado');
+                setAutoRotateGps(false);
+                setBearing(0);
+                finishTripAndReset();
+                showToast('Viaje finalizado');
               }}
+              aria-label="Finalizar viaje y limpiar ruta"
+              title="Finalizar viaje"
             >
               <X size={24} />
-              <span>Salir</span>
             </button>
           </div>
         )}

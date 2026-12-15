@@ -457,16 +457,17 @@ function MapController({
     // Zoom 17 nativo OSM: vías nítidas y amplio campo visual hacia adelante
     const desiredZoom = isTrip ? 17 : isDriving ? 17 : 16;
 
-    // En modo conducción o viaje, posicionar el auto en el tercio inferior (~66% desde arriba)
-    // para ver mejor el mapa hacia adelante y sin que lo tape el velocímetro inferior
-    if ((isDriving || isTrip) && headingDeg !== null) {
+    // En modo conducción o viaje, posicionar el auto en el tercio inferior (~70% desde arriba)
+    // para ver ampliamente la ruta hacia adelante (compensando la perspectiva 3D inclinada)
+    if (isDriving || isTrip) {
+      const effectiveHeading = headingDeg !== null ? headingDeg : 0;
       const mapHeightPx = map.getSize()?.y || 700;
       const effectiveZoom = Math.max(map.getZoom(), desiredZoom);
       const metersPerPx =
         (156543.03392 * Math.cos((pos.lat * Math.PI) / 180)) / (2 ** effectiveZoom);
-      const shiftPx = Math.round(mapHeightPx * 0.16);
+      const shiftPx = Math.round(mapHeightPx * 0.24);
       const offsetMeters = shiftPx * metersPerPx;
-      const rad = (headingDeg * Math.PI) / 180;
+      const rad = (effectiveHeading * Math.PI) / 180;
       targetLat += (Math.cos(rad) * offsetMeters) / 111320;
       targetLng +=
         (Math.sin(rad) * offsetMeters) / (111320 * Math.cos((pos.lat * Math.PI) / 180));
@@ -563,6 +564,16 @@ function MapController({
       moveToGpsPosition(userPosition, drivingView, tripActive);
     }
   }, [recenterGpsKey]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      map.invalidateSize({ animate: false });
+      if (gpsActive && userPosition && (drivingView || tripActive || followGps)) {
+        moveToGpsPosition(userPosition, drivingView, tripActive);
+      }
+    }, 150);
+    return () => clearTimeout(t);
+  }, [drivingView, tripActive, map]);
 
   useEffect(() => {
     if (tripActive && gpsActive && userPosition) {

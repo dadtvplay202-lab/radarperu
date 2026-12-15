@@ -1,4 +1,4 @@
-import { AlertTriangle, Compass, Navigation, OctagonAlert, Share2 } from 'lucide-react';
+import { AlertTriangle, Navigation, OctagonAlert, Share2 } from 'lucide-react';
 import { formatDistance } from '../services/navigation';
 
 const CONTROL_LABELS = {
@@ -104,25 +104,15 @@ export default function NavigationHud({
             <span>{calculatingDirections ? 'Calculando…' : 'Cómo llegar'}</span>
           </button>
           {onShareDestination && (
-            <>
-              <button
-                type="button"
-                className="btn-hud-share"
-                onClick={() => onShareDestination('whatsapp')}
-                title="Enviar ubicación por WhatsApp"
-              >
-                <span>WhatsApp</span>
-              </button>
-              <button
-                type="button"
-                className="btn-hud-share secondary"
-                onClick={() => onShareDestination('auto')}
-                title="Compartir o copiar enlace"
-              >
-                <Share2 size={15} />
-                <span>Compartir</span>
-              </button>
-            </>
+            <button
+              type="button"
+              className="btn-hud-share secondary"
+              onClick={() => onShareDestination('auto')}
+              title="Compartir o copiar enlace"
+            >
+              <Share2 size={15} />
+              <span>Compartir</span>
+            </button>
           )}
           {directionsError && <p role="alert" className="hud-route-bar">{directionsError}</p>}
         </div>
@@ -143,22 +133,23 @@ export default function NavigationHud({
         </div>
       )}
 
-      {/* Velocímetro GPS + Señal de límite de velocidad de la vía */}
+      {/* Velocímetro circular estilo Waze + Señal de límite superpuesta */}
       <div className="hud-speed-cluster">
-        {activeSpeedLimit > 0 && (
-          <div className="speed-limit-sign" title="Límite máximo permitido en esta vía">
-            <span className="sign-num">{activeSpeedLimit}</span>
-            <span className="sign-label">MÁX</span>
+        <div
+          className={`hud-speedometer ${gpsActive ? 'active' : ''} ${isSpeeding ? 'speeding' : ''}`}
+          title={gpsActive ? 'Velocidad GPS en vivo' : 'GPS en espera'}
+        >
+          <div className="hud-speed-ring" aria-hidden="true" />
+          <div className="hud-speed-core">
+            <div className="speed-value">{speedKmh}</div>
+            <div className="speed-unit">km/h</div>
           </div>
-        )}
 
-        <div className={`hud-speedometer ${gpsActive ? 'active' : ''} ${isSpeeding ? 'speeding' : ''}`}>
-          <div className="speed-value">{speedKmh}</div>
-          <div className="speed-unit">km/h</div>
-          <div className="gps-badge">
-            <Compass size={12} />
-            <span>{gpsActive ? 'GPS activo' : 'GPS en espera'}</span>
-          </div>
+          {activeSpeedLimit > 0 && (
+            <div className="speed-limit-sign" title={`Límite máximo: ${activeSpeedLimit} km/h`}>
+              <span className="sign-num">{activeSpeedLimit}</span>
+            </div>
+          )}
         </div>
       </div>
     </div>
