@@ -437,37 +437,35 @@ function MapController({
   const latestStateRef = useRef({ gpsActive, userPosition, followGps, drivingView, tripActive });
   latestStateRef.current = { gpsActive, userPosition, followGps, drivingView, tripActive };
 
-  const moveToGpsPosition = (pos, isDriving, isTrip) => {
+  const moveToGpsPosition = (pos, isDriving, isTrip, bearingOverride = null) => {
     if (!pos) return;
     let targetLat = pos.lat;
     let targetLng = pos.lng;
 
-    // Determinar rumbo efectivo: GPS en movimiento -> primer tramo de la ruta -> orientación actual del mapa
-    let headingDeg =
-      typeof pos.heading === 'number' && !Number.isNaN(pos.heading) ? pos.heading : null;
-    if (headingDeg === null && Array.isArray(routePolyline) && routePolyline.length >= 2) {
-      const [aLat, aLng] = routePolyline[0];
-      const [bLat, bLng] = routePolyline[1];
-      headingDeg = bearingDegrees(aLat, aLng, bLat, bLng);
-    }
-    if (headingDeg === null && typeof bearing === 'number' && !Number.isNaN(bearing)) {
-      headingDeg = ((-bearing % 360) + 360) % 360;
-    }
-
     // Zoom 17 nativo OSM: vías nítidas y amplio campo visual hacia adelante
     const desiredZoom = isTrip ? 17 : isDriving ? 17 : 16;
 
-    // En modo conducción o viaje, posicionar el auto en el tercio inferior (~70% desde arriba)
-    // para ver ampliamente la ruta hacia adelante (compensando la perspectiva 3D inclinada)
+    // En modo conducción o viaje, desplazar la cámara SIEMPRE exactamente hacia arriba de la pantalla
+    // usando el bearing real del mapa (así el auto queda centrado horizontalmente y en el tercio inferior,
+    // sin salirse jamás por los costados aunque gire o esté detenido)
     if (isDriving || isTrip) {
-      const effectiveHeading = headingDeg !== null ? headingDeg : 0;
-      const mapHeightPx = map.getSize()?.y || 700;
+      const currentBearing =
+        typeof bearingOverride === 'number' && !Number.isNaN(bearingOverride)
+          ? bearingOverride
+          : typeof map.getBearing === 'function'
+            ? map.getBearing()
+            : typeof bearing === 'number'
+              ? bearing
+              : 0;
+      const screenUpHeading = ((-currentBearing % 360) + 360) % 360;
+      const visibleHeightPx =
+        map.getContainer()?.parentElement?.clientHeight || window.innerHeight || 700;
       const effectiveZoom = Math.max(map.getZoom(), desiredZoom);
       const metersPerPx =
         (156543.03392 * Math.cos((pos.lat * Math.PI) / 180)) / (2 ** effectiveZoom);
-      const shiftPx = Math.round(mapHeightPx * 0.24);
+      const shiftPx = Math.round(visibleHeightPx * 0.14);
       const offsetMeters = shiftPx * metersPerPx;
-      const rad = (effectiveHeading * Math.PI) / 180;
+      const rad = (screenUpHeading * Math.PI) / 180;
       targetLat += (Math.cos(rad) * offsetMeters) / 111320;
       targetLng +=
         (Math.sin(rad) * offsetMeters) / (111320 * Math.cos((pos.lat * Math.PI) / 180));
@@ -636,6 +634,10 @@ function MapController({
       const current = typeof map.getBearing === 'function' ? map.getBearing() : 0;
       if (Math.abs(current - bearing) > 0.5) {
         map.setBearing(bearing);
+        const s = latestStateRef.current;
+        if (s.followGps && s.gpsActive && s.userPosition && (s.drivingView || s.tripActive)) {
+          moveToGpsPosition(s.userPosition, s.drivingView, s.tripActive, bearing);
+        }
       }
     }
   }, [bearing, map]);

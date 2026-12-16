@@ -4,7 +4,10 @@ import {
   Bus,
   Car,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
+  Clock,
   Compass,
   CornerUpLeft,
   CornerUpRight,
@@ -18,6 +21,7 @@ import {
   Mic,
   Move,
   Navigation,
+  Plus,
   RotateCcw,
   RotateCw,
   Search,
@@ -359,8 +363,11 @@ export default function App() {
   const [showParkingLayer, setShowParkingLayer] = useState(false);
   const [showAssistanceLayer, setShowAssistanceLayer] = useState(false);
   const [assistanceFilter, setAssistanceFilter] = useState('all');
-  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(true);
+  const [desktopPanelCollapsed, setDesktopPanelCollapsed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuSection, setMenuSection] = useState('places'); // 'places' | 'alerts' | 'hazards' | 'report' | 'tools'
+  const [showFullPlanner, setShowFullPlanner] = useState(false);
   const [savedPlaces, setSavedPlaces] = useState(() => loadSavedPlaces());
   const [timeline, setTimeline] = useState(() => loadVisitTimeline());
   const [gmailAccount, setGmailAccount] = useState(() => loadGmailAccount());
@@ -1857,6 +1864,18 @@ export default function App() {
     setVoiceAlerts(true);
     setMenuOpen(false);
     setMobileSheetOpen(false);
+    // Alinear el mapa inmediatamente al sentido del primer tramo de la ruta (igual en APK y navegador)
+    if (Array.isArray(route.polyline) && route.polyline.length >= 2) {
+      const [aLat, aLng] = route.polyline[0];
+      const [bLat, bLng] = route.polyline[1];
+      const initHeading = bearingDegrees(aLat, aLng, bLat, bLng);
+      if (Number.isFinite(initHeading)) {
+        setBearing(Math.round(-initHeading));
+      }
+    }
+    setTimeout(() => {
+      setRecenterGpsKey((k) => k + 1);
+    }, 180);
     showToast('Modo Conducción manos libres activado — ¡Buen camino!');
     const firstStep = route.steps?.[activeStepIdx];
     const intro = firstStep ? formatStepForVoice(firstStep) : '';
@@ -2597,6 +2616,13 @@ export default function App() {
       setMapPickTarget(null);
       setMenuOpen(true);
       showToast('Sitio guardado correctamente');
+      return;
+    }
+
+    // Al tocar el mapa libremente, minimizar el panel inferior para ver el mapa completo
+    if (mobileSheetOpen || menuOpen) {
+      setMobileSheetOpen(false);
+      setMenuOpen(false);
     }
   };
 
@@ -3260,296 +3286,751 @@ export default function App() {
         (drivingMode || tripActive) && followGps ? 'driving-perspective' : ''
       }`}
     >
-      {/* Panel lateral (Desktop) / Bottom Sheet (Android) */}
-      <aside className={`control-panel ${mobileSheetOpen ? 'open' : ''}`}>
+      {/* Panel lateral (Desktop) / Bottom Sheet estilo Waze (Android) */}
+      <aside className={`control-panel waze-sheet ${mobileSheetOpen ? 'open' : ''} ${desktopPanelCollapsed ? 'desktop-collapsed' : ''} ${menuOpen ? 'menu-expanded' : ''}`}>
         <div
-          className="sheet-handle"
-          onClick={() => setMobileSheetOpen((prev) => !prev)}
+          className="sheet-handle waze-sheet-handle"
+          onClick={() => {
+            setMobileSheetOpen((prev) => {
+              const next = !prev;
+              if (!next) setMenuOpen(false);
+              return next;
+            });
+          }}
           role="button"
           tabIndex={0}
+          aria-label={mobileSheetOpen ? 'Minimizar panel' : 'Mostrar panel'}
         >
           <span className="handle-bar" />
-          <div className="sheet-summary">
-            <strong>Radar Perú GPS</strong>
-            <span>{radars.length} alertas • {trafficStatus.provider === 'tomtom' ? 'TomTom' : 'Comunidad'}</span>
-          </div>
-          {mobileSheetOpen ? <ChevronDown size={20} /> : <ChevronUp size={20} />}
+          <span className="waze-sheet-mini-label">
+            {!mobileSheetOpen && (
+              <>
+                <Search size={15} />
+                <span>¿Adónde vas?</span>
+              </>
+            )}
+          </span>
+          <button
+            type="button"
+            className="waze-sheet-toggle-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMobileSheetOpen((prev) => {
+                const next = !prev;
+                if (!next) setMenuOpen(false);
+                return next;
+              });
+            }}
+            aria-label={mobileSheetOpen ? 'Minimizar panel' : 'Mostrar panel'}
+            title={mobileSheetOpen ? 'Minimizar' : 'Mostrar'}
+          >
+            {mobileSheetOpen ? <ChevronDown size={20} /> : <ChevronUp size={20} />}
+          </button>
         </div>
 
-        <div className="panel-content">
-          <header className="brand-header">
-            <div>
-              <h1>Radar Perú</h1>
-              <p>OpenStreetMap • GPS • Tráfico</p>
-            </div>
-            <div className="header-right-actions">
+        <div className="panel-content waze-panel-content">
+          {menuOpen && (
+            <div className="waze-menu-topbar">
+              <div className="planner-header-left">
+                <button
+                  type="button"
+                  className="menu-toggle-btn planner-menu-btn active"
+                  onClick={() => setMenuOpen(false)}
+                  aria-label="Cerrar menú"
+                >
+                  <X size={18} />
+                </button>
+                <strong className="waze-menu-title">Menú Radar Perú</strong>
+              </div>
               <span className={`status-pill ${offlineMode ? 'warn' : 'ok'}`}>
                 {offlineMode ? 'Modo local' : 'MySQL OK'}
               </span>
-              <button
-                type="button"
-                className={`menu-toggle-btn ${menuOpen ? 'active' : ''}`}
-                onClick={() => setMenuOpen((v) => !v)}
-                aria-label="Abrir menú de sitios, cronología y compartir"
-                title="Sitios guardados, cronología y compartir"
-              >
-                {menuOpen ? <X size={18} /> : <Menu size={18} />}
-              </button>
             </div>
-          </header>
-
-          {menuOpen && (
-            <UserMenuDropdown
-              savedPlaces={savedPlaces}
-              timeline={timeline}
-              currentCoords={userPosition || origin || LIMA_CENTER}
-              gmailAccount={gmailAccount}
-              syncing={syncingPlaces}
-              onConnectGmail={handleConnectGmail}
-              onSyncNow={handleSyncNow}
-              onDisconnectGmail={handleDisconnectGmail}
-              onOpenPermissions={() => {
-                setMenuOpen(false);
-                checkAllPermissions().then(setPermStatuses);
-                setPermissionsOpen(true);
-              }}
-              onNavigateToPlace={handleNavigateToSavedPlace}
-              onPickPlaceOnMap={(placeId) => {
-                setPickingPlaceId(placeId);
-                setMapPickTarget('saved_place');
-                setMenuOpen(false);
-                setMobileSheetOpen(false);
-                showToast('Toca el mapa para fijar este sitio');
-              }}
-              onSavePlaceHere={handleSavePlaceHere}
-              onAddCustomPlace={handleAddCustomPlace}
-              onDeletePlace={handleDeletePlace}
-              onRecordVisitHere={handleRecordVisitHere}
-              onClearTimeline={() => {
-                setTimeline(clearVisitTimeline());
-                showToast('Cronología limpiada');
-              }}
-              onShareLocation={handleShareLocation}
-            />
           )}
 
-          {/* Planificador: Punto de salida (A) y Punto de llegada (B) */}
-          <div className="route-planner-box">
-            <div className="planner-header">
-              <span>Planificar ruta</span>
-              <button
-                type="button"
-                className="mini-btn"
-                onClick={handleSwapPoints}
-                title="Intercambiar salida y llegada"
-              >
-                <ArrowUpDown size={14} />
-                <span>Invertir</span>
-              </button>
-            </div>
+          {/* Planificador / Menú estilo Waze */}
+          <div className="waze-home-box">
 
-            {/* Selector de modo: Auto, Bus, Caminando */}
-            <div className="travel-mode-bar" role="tablist" aria-label="Modo de transporte">
-              <button
-                type="button"
-                className={`travel-mode-btn ${travelMode === 'driving' ? 'active' : ''}`}
-                onClick={() => handleChangeTravelMode('driving')}
-              >
-                <Car size={15} />
-                <span>Auto</span>
-              </button>
-              <button
-                type="button"
-                className={`travel-mode-btn ${travelMode === 'bus' ? 'active' : ''}`}
-                onClick={() => handleChangeTravelMode('bus')}
-              >
-                <Bus size={15} />
-                <span>Bus</span>
-              </button>
-              <button
-                type="button"
-                className={`travel-mode-btn ${travelMode === 'walking' ? 'active' : ''}`}
-                onClick={() => handleChangeTravelMode('walking')}
-              >
-                <Footprints size={15} />
-                <span>Caminando</span>
-              </button>
-            </div>
+            {menuOpen && (
+              <div className="didactic-menu" role="region" aria-label="Menú principal de Radar Perú">
+                {/* 1. Mis sitios, Cronología y Compartir */}
+                <div className={`didactic-menu-group ${menuSection === 'places' ? 'open' : ''}`}>
+                  <button
+                    type="button"
+                    className="didactic-menu-trigger"
+                    onClick={() => setMenuSection((s) => (s === 'places' ? '' : 'places'))}
+                  >
+                    <span className="dm-icon dm-icon-blue">📍</span>
+                    <span className="dm-text">
+                      <strong>Mis sitios y cuenta</strong>
+                      <small>Casa, Trabajo, cronología y permisos</small>
+                    </span>
+                    <ChevronDown size={16} className="dm-chevron" />
+                  </button>
+                  {menuSection === 'places' && (
+                    <div className="didactic-menu-body">
+                      <UserMenuDropdown
+                        savedPlaces={savedPlaces}
+                        timeline={timeline}
+                        currentCoords={userPosition || origin || LIMA_CENTER}
+                        gmailAccount={gmailAccount}
+                        syncing={syncingPlaces}
+                        onConnectGmail={handleConnectGmail}
+                        onSyncNow={handleSyncNow}
+                        onDisconnectGmail={handleDisconnectGmail}
+                        onOpenPermissions={() => {
+                          setMenuOpen(false);
+                          checkAllPermissions().then(setPermStatuses);
+                          setPermissionsOpen(true);
+                        }}
+                        onNavigateToPlace={handleNavigateToSavedPlace}
+                        onPickPlaceOnMap={(placeId) => {
+                          setPickingPlaceId(placeId);
+                          setMapPickTarget('saved_place');
+                          setMenuOpen(false);
+                          setMobileSheetOpen(false);
+                          showToast('Toca el mapa para fijar este sitio');
+                        }}
+                        onSavePlaceHere={handleSavePlaceHere}
+                        onAddCustomPlace={handleAddCustomPlace}
+                        onDeletePlace={handleDeletePlace}
+                        onRecordVisitHere={handleRecordVisitHere}
+                        onClearTimeline={() => {
+                          setTimeline(clearVisitTimeline());
+                          showToast('Cronología limpiada');
+                        }}
+                        onShareLocation={handleShareLocation}
+                      />
+                    </div>
+                  )}
+                </div>
 
-            {/* Punto de salida */}
-            <form onSubmit={(e) => handleSearchPlace('origin', e)} className="search-box">
-              <span className="point-badge origin-badge">A</span>
-              <input
-                type="text"
-                placeholder="Punto de salida (o GPS / mapa)..."
-                value={originQuery}
-                onChange={(e) => {
-                  typingRef.current = 'origin';
-                  setOriginQuery(e.target.value);
-                }}
-                onFocus={() => showRecentPlaces('origin')}
-                autoComplete="off"
-              />
-              <button
-                type="button"
-                className={`sub-icon-btn ${mapPickTarget === 'origin' ? 'active' : ''}`}
-                onClick={() => {
-                  setMapPickTarget('origin');
-                  setMobileSheetOpen(false);
-                  showToast('Toca en el mapa el punto de salida (A)');
-                }}
-                title="Elegir salida en el mapa"
-              >
-                <MapPin size={16} />
-              </button>
-              <button type="submit" disabled={searchingTarget === 'origin'} aria-label="Buscar salida">
-                <Search size={16} />
-              </button>
-            </form>
+                {/* 2. Filtrar alertas */}
+                <div className={`didactic-menu-group ${menuSection === 'alerts' ? 'open' : ''}`}>
+                  <button
+                    type="button"
+                    className="didactic-menu-trigger"
+                    onClick={() => setMenuSection((s) => (s === 'alerts' ? '' : 'alerts'))}
+                  >
+                    <span className="dm-icon dm-icon-amber">🔔</span>
+                    <span className="dm-text">
+                      <strong>Filtrar alertas</strong>
+                      <small>Cámaras, semáforos, controles y peajes</small>
+                    </span>
+                    <ChevronDown size={16} className="dm-chevron" />
+                  </button>
+                  {menuSection === 'alerts' && (
+                    <div className="didactic-menu-body">
+                      <div className="filter-group" style={{ margin: 0 }}>
+                        <select
+                          id="radar-filter"
+                          value={filterType}
+                          onChange={(e) => setFilterType(e.target.value)}
+                        >
+                          <option value="all">Todas las alertas</option>
+                          <option value="speed_camera">📷 Cámaras de velocidad</option>
+                          <option value="red_light_camera">🚦 Cámaras de semáforo</option>
+                          <option value="mobile_radar">📡 Radares móviles</option>
+                          <option value="police_control">🚓 Controles policiales</option>
+                          <option value="school_zone">🚸 Zonas escolares</option>
+                          <option value="speed_bump">〰️ Rompemuelles y baches</option>
+                          <option value="hazard">⚠️ Peligros en vía</option>
+                          <option value="toll_booth">💰 Peajes</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                </div>
 
-            {originResults.length > 0 && (
-              <ul className="search-results">
-                {originResults.map((place) => (
-                  <li key={place.id}>
+                {/* 3. Peligros en la vía */}
+                <div className={`didactic-menu-group ${menuSection === 'hazards' ? 'open' : ''}`}>
+                  <button
+                    type="button"
+                    className="didactic-menu-trigger"
+                    onClick={() => setMenuSection((s) => (s === 'hazards' ? '' : 'hazards'))}
+                  >
+                    <span className="dm-icon dm-icon-red">⚠️</span>
+                    <span className="dm-text">
+                      <strong>Peligros en la vía</strong>
+                      <small>Rompemuelles, inundadas, obras y tráfico</small>
+                    </span>
+                    <ChevronDown size={16} className="dm-chevron" />
+                  </button>
+                  {menuSection === 'hazards' && (
+                    <div className="didactic-menu-body">
+                      <div className="vial-quick-chips" role="group" aria-label="Peligros en la vía">
+                        <button
+                          type="button"
+                          className={`vial-chip ${showSpeedBumps ? 'active' : ''}`}
+                          onClick={() => setShowSpeedBumps((v) => !v)}
+                        >
+                          〰️ Rompemuelles
+                        </button>
+                        <button
+                          type="button"
+                          className={`vial-chip ${showFloodedLayer ? 'active' : ''}`}
+                          onClick={() => {
+                            setShowFloodedLayer((v) => {
+                              const next = !v;
+                              if (next) setShowTrafficLayer(true);
+                              return next;
+                            });
+                          }}
+                        >
+                          🌊 Inundadas
+                        </button>
+                        <button
+                          type="button"
+                          className={`vial-chip ${showWorksLayer ? 'active' : ''}`}
+                          onClick={() => {
+                            setShowWorksLayer((v) => {
+                              const next = !v;
+                              if (next) setShowTrafficLayer(true);
+                              return next;
+                            });
+                          }}
+                        >
+                          🚧 Obras y cierres
+                        </button>
+                        <button
+                          type="button"
+                          className={`vial-chip ${showTrafficLayer ? 'active' : ''}`}
+                          onClick={() => setShowTrafficLayer((v) => !v)}
+                        >
+                          🚦 Capa Tráfico
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 4. Reportar Radar */}
+                <div className={`didactic-menu-group ${menuSection === 'report' ? 'open' : ''}`}>
+                  <button
+                    type="button"
+                    className="didactic-menu-trigger"
+                    onClick={() => setMenuSection((s) => (s === 'report' ? '' : 'report'))}
+                  >
+                    <span className="dm-icon dm-icon-green">📷</span>
+                    <span className="dm-text">
+                      <strong>Reportar Radar</strong>
+                      <small>Subir cámara, grifo, parqueo o incidencia</small>
+                    </span>
+                    <ChevronDown size={16} className="dm-chevron" />
+                  </button>
+                  {menuSection === 'report' && (
+                    <div className="didactic-menu-body dm-btn-stack">
+                      <button
+                        type="button"
+                        className="action-btn active"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          if (userPosition) {
+                            setReportCoords({ lat: userPosition.lat, lng: userPosition.lng });
+                          } else {
+                            setMapPickTarget('report');
+                            setMobileSheetOpen(false);
+                            showToast('Toca un punto del mapa para ubicar el reporte');
+                          }
+                        }}
+                      >
+                        <MapPinPlus size={18} />
+                        <span>Reportar aquí (GPS)</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`action-btn ${mapPickTarget === 'report' ? 'active' : ''}`}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setMapPickTarget('report');
+                          setMobileSheetOpen(false);
+                          showToast('Toca cualquier punto del mapa para ubicar el reporte');
+                        }}
+                      >
+                        <MapPin size={18} />
+                        <span>Elegir punto en el mapa</span>
+                      </button>
+                      {canMoveRadars && (
+                        <button
+                          type="button"
+                          className={`action-btn ${repositionMode ? 'active' : ''}`}
+                          onClick={() => {
+                            setMenuOpen(false);
+                            setRepositionMode((v) => {
+                              const next = !v;
+                              showToast(
+                                next
+                                  ? 'Modo reubicación activo: arrastra cámaras o grifos'
+                                  : 'Modo reubicación desactivado'
+                              );
+                              return next;
+                            });
+                          }}
+                        >
+                          <Move size={18} />
+                          <span>{repositionMode ? 'Finalizar reubicación' : 'Mover radares / grifos'}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* 5. Controles GPS y Voz */}
+                <div className={`didactic-menu-group ${menuSection === 'tools' ? 'open' : ''}`}>
+                  <button
+                    type="button"
+                    className="didactic-menu-trigger"
+                    onClick={() => setMenuSection((s) => (s === 'tools' ? '' : 'tools'))}
+                  >
+                    <span className="dm-icon dm-icon-purple">⚙️</span>
+                    <span className="dm-text">
+                      <strong>GPS, Voz y Tráfico</strong>
+                      <small>Controles rápidos y estado del sistema</small>
+                    </span>
+                    <ChevronDown size={16} className="dm-chevron" />
+                  </button>
+                  {menuSection === 'tools' && (
+                    <div className="didactic-menu-body">
+                      <div className="quick-actions" style={{ margin: 0 }}>
+                        <button
+                          type="button"
+                          className={`action-btn ${gpsActive ? 'active' : ''}`}
+                          onClick={toggleGps}
+                        >
+                          <LocateFixed size={18} />
+                          <span>{gpsActive ? 'Detener GPS' : 'Iniciar GPS'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`action-btn ${voiceAlerts ? 'active' : ''}`}
+                          onClick={() => setVoiceAlerts((v) => !v)}
+                        >
+                          {voiceAlerts ? <Volume2 size={18} /> : <VolumeX size={18} />}
+                          <span>Voz {voiceAlerts ? 'ON' : 'OFF'}</span>
+                        </button>
+                      </div>
+                      <div className="tomtom-card" style={{ marginTop: 8 }}>
+                        <div className="tomtom-title">
+                          <ShieldAlert size={15} />
+                          <strong>Integración TomTom Traffic</strong>
+                        </div>
+                        <p>
+                          {trafficStatus.provider === 'tomtom' && trafficStatus.configured
+                            ? 'Conectado en vivo con TomTom Traffic API.'
+                            : 'Modo comunitario activo.'}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Buscador, accesos rápidos y recientes estilo Waze (oculto cuando el menú está abierto) */}
+            {!menuOpen && (
+              <>
+                {!showFullPlanner ? (
+                  <>
+                    <form onSubmit={(e) => handleSearchPlace('dest', e)} className="waze-search-pill">
+                      <Search size={19} className="waze-search-icon" />
+                      <input
+                        type="text"
+                        placeholder="¿Adónde vas?"
+                        value={destQuery}
+                        onChange={(e) => {
+                          typingRef.current = 'dest';
+                          setDestQuery(e.target.value);
+                        }}
+                        onFocus={() => {
+                          setMobileSheetOpen(true);
+                          showRecentPlaces('dest');
+                        }}
+                        autoComplete="off"
+                      />
+                      {destQuery && (
+                        <button
+                          type="button"
+                          className="waze-pill-icon-btn"
+                          onClick={() => {
+                            setDestQuery('');
+                            setDestResults([]);
+                          }}
+                          aria-label="Limpiar búsqueda"
+                        >
+                          <X size={16} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={`waze-pill-icon-btn ${isRecordingVoice ? 'recording' : ''}`}
+                        onClick={toggleVoiceRecording}
+                        aria-label="Reporte de voz"
+                        title="Hablar / Reporte de voz"
+                      >
+                        <Mic size={18} />
+                      </button>
+                    </form>
+
+                    {destResults.length > 0 && (
+                      <ul className="search-results">
+                        {destResults.map((place) => (
+                          <li key={place.id}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                place.isCurrentGps
+                                  ? handleSelectCurrentLocation('dest')
+                                  : handleSelectDestination(place)
+                              }
+                            >
+                              {place.isCurrentGps ? <LocateFixed size={15} /> : <Navigation size={15} />}
+                              <span className="result-text">
+                                {place.label}
+                                {place.note && <small className="result-note">{place.note}</small>}
+                              </span>
+                              {place.distanceKm != null && (
+                                <em className="result-dist">{place.distanceKm} km</em>
+                              )}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {searchingTarget && !searchNote && (
+                      <p className="search-note searching">Buscando direcciones…</p>
+                    )}
+                    {searchNote && <p className="search-note">{searchNote}</p>}
+
+                    {/* Botón rápido para abrir Planificar ruta de un lado a otro */}
                     <button
                       type="button"
-                      onClick={() =>
-                        place.isCurrentGps
-                          ? handleSelectCurrentLocation('origin')
-                          : handleSelectOrigin(place)
-                      }
+                      className="waze-plan-toggle-btn"
+                      onClick={() => {
+                        setShowFullPlanner(true);
+                        setMobileSheetOpen(true);
+                      }}
                     >
-                      {place.isCurrentGps ? <LocateFixed size={15} /> : <MapPin size={15} />}
-                      <span className="result-text">
-                        {place.label}
-                        {place.note && <small className="result-note">{place.note}</small>}
-                      </span>
-                      {place.distanceKm != null && (
-                        <em className="result-dist">{place.distanceKm} km</em>
-                      )}
+                      <ArrowUpDown size={15} />
+                      <span>Planificar ruta (de un punto a otro)</span>
                     </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+                  </>
+                ) : (
+                  <div className="route-planner-box">
+                    <div className="planner-header">
+                      <span>Planificar ruta</span>
+                      <div className="planner-header-left">
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          onClick={handleSwapPoints}
+                          title="Intercambiar salida y llegada"
+                        >
+                          <ArrowUpDown size={14} />
+                          <span>Invertir</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          onClick={() => setShowFullPlanner(false)}
+                          title="Volver a vista rápida"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    </div>
 
-            {/* Punto de llegada */}
-            <form onSubmit={(e) => handleSearchPlace('dest', e)} className="search-box">
-              <span className="point-badge dest-badge">B</span>
-              <input
-                type="text"
-                placeholder="Punto de llegada en Perú..."
-                value={destQuery}
-                onChange={(e) => {
-                  typingRef.current = 'dest';
-                  setDestQuery(e.target.value);
-                }}
-                onFocus={() => showRecentPlaces('dest')}
-                autoComplete="off"
-              />
-              <button
-                type="button"
-                className={`sub-icon-btn ${mapPickTarget === 'dest' ? 'active' : ''}`}
-                onClick={() => {
-                  setMapPickTarget('dest');
-                  setMobileSheetOpen(false);
-                  showToast('Toca en el mapa el punto de llegada (B)');
-                }}
-                title="Elegir llegada en el mapa"
-              >
-                <MapPin size={16} />
-              </button>
-              <button type="submit" disabled={searchingTarget === 'dest'} aria-label="Buscar llegada">
-                <Search size={16} />
-              </button>
-            </form>
+                    <div className="travel-mode-bar" role="tablist" aria-label="Modo de transporte">
+                      <button
+                        type="button"
+                        className={`travel-mode-btn ${travelMode === 'driving' ? 'active' : ''}`}
+                        onClick={() => handleChangeTravelMode('driving')}
+                      >
+                        <Car size={15} />
+                        <span>Auto</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`travel-mode-btn ${travelMode === 'bus' ? 'active' : ''}`}
+                        onClick={() => handleChangeTravelMode('bus')}
+                      >
+                        <Bus size={15} />
+                        <span>Bus</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`travel-mode-btn ${travelMode === 'walking' ? 'active' : ''}`}
+                        onClick={() => handleChangeTravelMode('walking')}
+                      >
+                        <Footprints size={15} />
+                        <span>Caminando</span>
+                      </button>
+                    </div>
 
-            {destResults.length > 0 && (
-              <ul className="search-results">
-                {destResults.map((place) => (
-                  <li key={place.id}>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        place.isCurrentGps
-                          ? handleSelectCurrentLocation('dest')
-                          : handleSelectDestination(place)
+                    {/* Punto de salida */}
+                    <form onSubmit={(e) => handleSearchPlace('origin', e)} className="search-box">
+                      <input
+                        type="text"
+                        placeholder="Punto de salida (o GPS / mapa)..."
+                        value={originQuery}
+                        onChange={(e) => {
+                          typingRef.current = 'origin';
+                          setOriginQuery(e.target.value);
+                        }}
+                        onFocus={() => showRecentPlaces('origin')}
+                        autoComplete="off"
+                      />
+                      <button
+                        type="button"
+                        className={`sub-icon-btn ${mapPickTarget === 'origin' ? 'active' : ''}`}
+                        onClick={() => {
+                          setMapPickTarget('origin');
+                          setMobileSheetOpen(false);
+                          showToast('Toca en el mapa el punto de salida');
+                        }}
+                        title="Elegir salida en el mapa"
+                      >
+                        <MapPin size={16} />
+                      </button>
+                      <button type="submit" disabled={searchingTarget === 'origin'} aria-label="Buscar salida">
+                        <Search size={16} />
+                      </button>
+                    </form>
+
+                    {originResults.length > 0 && (
+                      <ul className="search-results">
+                        {originResults.map((place) => (
+                          <li key={place.id}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                place.isCurrentGps
+                                  ? handleSelectCurrentLocation('origin')
+                                  : handleSelectOrigin(place)
+                              }
+                            >
+                              {place.isCurrentGps ? <LocateFixed size={15} /> : <MapPin size={15} />}
+                              <span className="result-text">
+                                {place.label}
+                                {place.note && <small className="result-note">{place.note}</small>}
+                              </span>
+                              {place.distanceKm != null && (
+                                <em className="result-dist">{place.distanceKm} km</em>
+                              )}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {/* Punto de llegada */}
+                    <form onSubmit={(e) => handleSearchPlace('dest', e)} className="search-box">
+                      <input
+                        type="text"
+                        placeholder="Punto de llegada en Perú..."
+                        value={destQuery}
+                        onChange={(e) => {
+                          typingRef.current = 'dest';
+                          setDestQuery(e.target.value);
+                        }}
+                        onFocus={() => showRecentPlaces('dest')}
+                        autoComplete="off"
+                      />
+                      <button
+                        type="button"
+                        className={`sub-icon-btn ${mapPickTarget === 'dest' ? 'active' : ''}`}
+                        onClick={() => {
+                          setMapPickTarget('dest');
+                          setMobileSheetOpen(false);
+                          showToast('Toca en el mapa el punto de llegada');
+                        }}
+                        title="Elegir llegada en el mapa"
+                      >
+                        <MapPin size={16} />
+                      </button>
+                      <button type="submit" disabled={searchingTarget === 'dest'} aria-label="Buscar llegada">
+                        <Search size={16} />
+                      </button>
+                    </form>
+
+                    {destResults.length > 0 && (
+                      <ul className="search-results">
+                        {destResults.map((place) => (
+                          <li key={place.id}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                place.isCurrentGps
+                                  ? handleSelectCurrentLocation('dest')
+                                  : handleSelectDestination(place)
+                              }
+                            >
+                              {place.isCurrentGps ? <LocateFixed size={15} /> : <Navigation size={15} />}
+                              <span className="result-text">
+                                {place.label}
+                                {place.note && <small className="result-note">{place.note}</small>}
+                              </span>
+                              {place.distanceKm != null && (
+                                <em className="result-dist">{place.distanceKm} km</em>
+                              )}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {searchingTarget && !searchNote && (
+                      <p className="search-note searching">Buscando direcciones…</p>
+                    )}
+                    {searchNote && <p className="search-note">{searchNote}</p>}
+                  </div>
+                )}
+
+                {/* Accesos rápidos estilo Waze: Casa, Trabajo, + Nuevo */}
+                <div className="waze-shortcuts-row">
+                  {(() => {
+                    const homePlace = savedPlaces.find((p) => p.tag === 'home');
+                    const workPlace = savedPlaces.find((p) => p.tag === 'work');
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          className="waze-shortcut-card"
+                          onClick={() => {
+                            if (homePlace?.lat != null && homePlace?.lng != null) {
+                              handleNavigateToSavedPlace(homePlace);
+                            } else {
+                              setPickingPlaceId(homePlace?.id || 'home');
+                              setMapPickTarget('saved_place');
+                              setMobileSheetOpen(false);
+                              showToast('Toca el mapa para guardar tu Casa');
+                            }
+                          }}
+                        >
+                          <span className="waze-sc-emoji">🏠</span>
+                          <strong>Casa</strong>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="waze-shortcut-card"
+                          onClick={() => {
+                            if (workPlace?.lat != null && workPlace?.lng != null) {
+                              handleNavigateToSavedPlace(workPlace);
+                            } else {
+                              setPickingPlaceId(workPlace?.id || 'work');
+                              setMapPickTarget('saved_place');
+                              setMobileSheetOpen(false);
+                              showToast('Toca el mapa para guardar tu Trabajo');
+                            }
+                          }}
+                        >
+                          <span className="waze-sc-emoji">💼</span>
+                          <strong>Trabajo</strong>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="waze-shortcut-card waze-shortcut-new"
+                          onClick={() => {
+                            setMenuSection('places');
+                            setMenuOpen(true);
+                            setMobileSheetOpen(true);
+                          }}
+                        >
+                          <Plus size={16} />
+                          <strong>Nuevo</strong>
+                        </button>
+                      </>
+                    );
+                  })()}
+                </div>
+
+                {/* Recientes (igual que Waze) */}
+                {!route && !destResults.length && (
+                  (() => {
+                    const recents = getSyncedSuggestions('')
+                      .filter((it) => !String(it.id || '').startsWith('saved-'))
+                      .slice(0, 5);
+                    if (!recents.length) return null;
+                    return (
+                      <div className="waze-recents-section">
+                        <span className="waze-recents-title">Recientes</span>
+                        <div className="waze-recents-list">
+                          {recents.map((item) => (
+                            <button
+                              key={`wrec-${item.id}`}
+                              type="button"
+                              className="waze-recent-row"
+                              onClick={() =>
+                                handleSelectDestination({
+                                  lat: Number(item.lat),
+                                  lng: Number(item.lng),
+                                  label: item.label,
+                                })
+                              }
+                            >
+                              <Clock size={17} className="waze-recent-ico" />
+                              <div className="waze-recent-text">
+                                <strong>{item.label}</strong>
+                                {item.note && <small>{item.note}</small>}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()
+                )}
+
+                {!(
+                  typeof window !== 'undefined' &&
+                  (Boolean(window.Capacitor?.isNativePlatform?.()) ||
+                    window.location.protocol === 'capacitor:')
+                ) && (
+                <button
+                  type="button"
+                  className="use-gps-link"
+                  onClick={async () => {
+                    let raw = '';
+                    try {
+                      if (navigator.clipboard?.readText) {
+                        raw = (await navigator.clipboard.readText()) || '';
                       }
-                    >
-                      {place.isCurrentGps ? <LocateFixed size={15} /> : <Navigation size={15} />}
-                      <span className="result-text">
-                        {place.label}
-                        {place.note && <small className="result-note">{place.note}</small>}
-                      </span>
-                      {place.distanceKm != null && (
-                        <em className="result-dist">{place.distanceKm} km</em>
-                      )}
-                    </button>
-                  </li>
-                ))}
-              </ul>
+                    } catch {
+                      raw = '';
+                    }
+                    if (!raw || !isExternalMapLink(raw)) {
+                      raw =
+                        window.prompt(
+                          'Pega el enlace de Google Maps o Waze (ej. https://maps.app.goo.gl/... o https://waze.com/ul/...):',
+                          raw
+                        ) || '';
+                    }
+                    if (!raw.trim()) return;
+                    showToast('Abriendo ubicación de Maps / Waze...');
+                    try {
+                      const resolved = await resolveExternalMapLink(raw);
+                      const place = {
+                        lat: resolved.lat,
+                        lng: resolved.lng,
+                        label: resolved.label,
+                      };
+                      handleSelectDestination(place);
+                      showToast(
+                        `📍 Destino cargado desde ${resolved.provider === 'waze' ? 'Waze' : 'Google Maps'}`
+                      );
+                    } catch (err) {
+                      showToast(err?.message || 'No se pudo abrir ese enlace');
+                    }
+                  }}
+                >
+                  <MapPin size={13} />
+                  <span>Abrir enlace de Google Maps / Waze</span>
+                </button>
+                )}
+              </>
             )}
-
-            {searchingTarget && !searchNote && (
-              <p className="search-note searching">Buscando direcciones…</p>
-            )}
-            {searchNote && <p className="search-note">{searchNote}</p>}
-
-            {userPosition && (
-              <button
-                type="button"
-                className="use-gps-link"
-                onClick={() => {
-                  resetDirections();
-                  setOrigin(userPosition);
-                  setOriginQuery('Mi ubicación GPS');
-                }}
-              >
-                <LocateFixed size={13} />
-                <span>Usar mi ubicación GPS como salida</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="use-gps-link"
-              onClick={async () => {
-                let raw = '';
-                try {
-                  if (navigator.clipboard?.readText) {
-                    raw = (await navigator.clipboard.readText()) || '';
-                  }
-                } catch {
-                  raw = '';
-                }
-                if (!raw || !isExternalMapLink(raw)) {
-                  raw =
-                    window.prompt(
-                      'Pega el enlace de Google Maps o Waze (ej. https://maps.app.goo.gl/... o https://waze.com/ul/...):',
-                      raw
-                    ) || '';
-                }
-                if (!raw.trim()) return;
-                showToast('Abriendo ubicación de Maps / Waze...');
-                try {
-                  const resolved = await resolveExternalMapLink(raw);
-                  const place = {
-                    lat: resolved.lat,
-                    lng: resolved.lng,
-                    label: resolved.label,
-                  };
-                  handleSelectDestination(place);
-                  showToast(
-                    `📍 Destino cargado desde ${resolved.provider === 'waze' ? 'Waze' : 'Google Maps'}`
-                  );
-                } catch (err) {
-                  showToast(err?.message || 'No se pudo abrir ese enlace');
-                }
-              }}
-            >
-              <MapPin size={13} />
-              <span>Abrir enlace de Google Maps / Waze</span>
-            </button>
           </div>
 
           {routeError && <p className="error-text">{routeError}</p>}
@@ -3662,105 +4143,12 @@ export default function App() {
             </div>
           )}
 
-          {/* Filtros de radares */}
-          <div className="filter-group">
-            <label htmlFor="radar-filter">Filtrar alertas</label>
-            <select
-              id="radar-filter"
-              value={filterType}
-              onChange={(e) => setFilterType(e.target.value)}
-            >
-              <option value="all">Todas las alertas</option>
-              <option value="speed_camera">Cámaras de velocidad</option>
-              <option value="red_light_camera">Cámaras de semáforo</option>
-              <option value="mobile_radar">Radares móviles</option>
-              <option value="police_control">Controles policiales</option>
-              <option value="school_zone">Zonas escolares</option>
-              <option value="speed_bump">〰️ Rompemuelles y baches</option>
-              <option value="hazard">Peligros en vía</option>
-              <option value="toll_booth">Peajes</option>
-            </select>
-
-            <div className="vial-quick-chips" role="group" aria-label="Capas viales Perú">
-              <button
-                type="button"
-                className={`vial-chip ${showSpeedBumps ? 'active' : ''}`}
-                onClick={() => setShowSpeedBumps((v) => !v)}
-                title="Mostrar u ocultar rompemuelles, resaltos y baches (sin ocultar cámaras ni peajes)"
-              >
-                〰️ Rompemuelles
-              </button>
-              <button
-                type="button"
-                className={`vial-chip ${showFloodedLayer ? 'active' : ''}`}
-                onClick={() => {
-                  setShowFloodedLayer((v) => {
-                    const next = !v;
-                    if (next) setShowTrafficLayer(true);
-                    return next;
-                  });
-                }}
-                title="Mostrar u ocultar alertas de calles inundadas"
-              >
-                🌊 Inundadas
-              </button>
-              <button
-                type="button"
-                className={`vial-chip ${showWorksLayer ? 'active' : ''}`}
-                onClick={() => {
-                  setShowWorksLayer((v) => {
-                    const next = !v;
-                    if (next) setShowTrafficLayer(true);
-                    return next;
-                  });
-                }}
-                title="Mostrar u ocultar obras, desvíos y cierres viales"
-              >
-                🚧 Obras y cierres
-              </button>
-            </div>
-          </div>
-
-          {/* Acciones rápidas */}
-          <div className="quick-actions">
+          {/* Barra rápida de servicios cercanos (oculta cuando el menú está abierto) */}
+          {!menuOpen && (
+          <div className="quick-services-strip" role="group" aria-label="Servicios cercanos en el mapa">
             <button
               type="button"
-              className={`action-btn ${gpsActive ? 'active' : ''}`}
-              onClick={toggleGps}
-            >
-              <LocateFixed size={18} />
-              <span>{gpsActive ? 'Detener GPS' : 'Iniciar GPS'}</span>
-            </button>
-
-            <button
-              type="button"
-              className={`action-btn ${mapPickTarget === 'report' ? 'active' : ''}`}
-              onClick={() => {
-                if (userPosition) {
-                  setReportCoords({ lat: userPosition.lat, lng: userPosition.lng });
-                } else {
-                  setMapPickTarget('report');
-                  setMobileSheetOpen(false);
-                  showToast('Toca un punto del mapa para ubicar el radar');
-                }
-              }}
-            >
-              <MapPinPlus size={18} />
-              <span>Reportar radar</span>
-            </button>
-
-            <button
-              type="button"
-              className={`action-btn ${showTrafficLayer ? 'active' : ''}`}
-              onClick={() => setShowTrafficLayer((v) => !v)}
-            >
-              <Layers size={18} />
-              <span>Tráfico</span>
-            </button>
-
-            <button
-              type="button"
-              className={`action-btn ${showFuelLayer ? 'active' : ''}`}
+              className={`service-pill-btn ${showFuelLayer ? 'active' : ''}`}
               onClick={() => {
                 setShowFuelLayer((v) => {
                   const next = !v;
@@ -3769,13 +4157,14 @@ export default function App() {
                 });
               }}
             >
-              <span aria-hidden="true">⛽</span>
-              <span>Grifos ({nearbyFuelAll.length})</span>
+              <span>⛽</span>
+              <b>Grifos</b>
+              <small>{nearbyFuelAll.length}</small>
             </button>
 
             <button
               type="button"
-              className={`action-btn ${showParkingLayer ? 'active' : ''}`}
+              className={`service-pill-btn ${showParkingLayer ? 'active' : ''}`}
               onClick={() => {
                 setShowParkingLayer((v) => {
                   const next = !v;
@@ -3788,59 +4177,32 @@ export default function App() {
                 });
               }}
             >
-              <span aria-hidden="true">🅿️</span>
-              <span>Parqueos ({nearbyParkingAll.length})</span>
+              <span>🅿️</span>
+              <b>Parqueos</b>
+              <small>{nearbyParkingAll.length}</small>
             </button>
 
             <button
               type="button"
-              className={`action-btn ${showAssistanceLayer ? 'active' : ''}`}
+              className={`service-pill-btn ${showAssistanceLayer ? 'active' : ''}`}
               onClick={() => {
                 setShowAssistanceLayer((v) => {
                   const next = !v;
                   showToast(
                     next
-                      ? '🆘 Asistencia vehicular activada (grúas, mecánicos, vulcanizadoras)'
+                      ? '🆘 Asistencia vehicular activada'
                       : 'Asistencia vehicular oculta'
                   );
                   return next;
                 });
               }}
             >
-              <span aria-hidden="true">🆘</span>
-              <span>Auxilio ({nearbyAssistanceAll.length})</span>
+              <span>🆘</span>
+              <b>Auxilio</b>
+              <small>{nearbyAssistanceAll.length}</small>
             </button>
-
-            <button
-              type="button"
-              className={`action-btn ${voiceAlerts ? 'active' : ''}`}
-              onClick={() => setVoiceAlerts((v) => !v)}
-            >
-              {voiceAlerts ? <Volume2 size={18} /> : <VolumeX size={18} />}
-              <span>Voz {voiceAlerts ? 'ON' : 'OFF'}</span>
-            </button>
-
-            {canMoveRadars && (
-              <button
-                type="button"
-                className={`action-btn ${repositionMode ? 'active' : ''}`}
-                onClick={() => {
-                  setRepositionMode((v) => {
-                    const next = !v;
-                    showToast(
-                      next
-                        ? 'Modo reubicación activo: arrastra cualquier cámara con el mouse'
-                        : 'Modo reubicación desactivado'
-                    );
-                    return next;
-                  });
-                }}
-              >
-                <Move size={18} />
-                <span>{repositionMode ? 'Finalizar reubicación' : 'Mover radares'}</span>
-              </button>
-            )}
           </div>
+          )}
 
           {/* Listas rápidas de Grifos y Estacionamientos cercanos */}
           {showFuelLayer && (nearbyFuelList.length > 0 || loadingOsmFuel) && (
@@ -4068,24 +4430,60 @@ export default function App() {
               </div>
             </div>
           )}
-
-          {/* Estado de integración TomTom */}
-          <div className="tomtom-card">
-            <div className="tomtom-title">
-              <ShieldAlert size={16} />
-              <strong>Integración TomTom Traffic</strong>
-            </div>
-            <p>
-              {trafficStatus.provider === 'tomtom' && trafficStatus.configured
-                ? 'Conectado en vivo con TomTom Traffic API.'
-                : 'Arquitectura lista. Agrega TOMTOM_API_KEY en backend/.env para activar flujo e incidentes en tiempo real.'}
-            </p>
-          </div>
         </div>
       </aside>
 
       {/* Área principal del mapa */}
       <main className="map-stage">
+        {!drivingMode && (
+          <button
+            type="button"
+            className={`desktop-sidebar-toggle ${desktopPanelCollapsed ? 'collapsed' : ''}`}
+            onClick={() => {
+              setDesktopPanelCollapsed((prev) => !prev);
+              setTimeout(() => window.dispatchEvent(new Event('resize')), 260);
+            }}
+            aria-label={desktopPanelCollapsed ? 'Mostrar panel lateral' : 'Ocultar panel lateral'}
+            title={desktopPanelCollapsed ? 'Mostrar panel' : 'Ocultar panel'}
+          >
+            {desktopPanelCollapsed ? <ChevronRight size={18} /> : <ChevronLeft size={18} />}
+          </button>
+        )}
+
+        {/* Botón flotante superior izquierdo ☰ y voz superior derecho estilo Waze */}
+        {!drivingMode && (
+          <>
+            <button
+              type="button"
+              className={`waze-top-menu-fab ${menuOpen ? 'active' : ''}`}
+              onClick={() => {
+                setMenuOpen((v) => {
+                  const next = !v;
+                  if (next) {
+                    setMobileSheetOpen(true);
+                    setDesktopPanelCollapsed(false);
+                  }
+                  return next;
+                });
+              }}
+              aria-label="Abrir menú principal"
+              title="Menú Radar Perú"
+            >
+              {menuOpen ? <X size={22} /> : <Menu size={22} />}
+            </button>
+
+            <button
+              type="button"
+              className={`waze-top-voice-fab ${voiceAlerts ? 'active' : ''}`}
+              onClick={() => setVoiceAlerts((v) => !v)}
+              aria-label={voiceAlerts ? 'Silenciar voz' : 'Activar voz'}
+              title={voiceAlerts ? 'Voz activada' : 'Voz silenciada'}
+            >
+              {voiceAlerts ? <Volume2 size={21} /> : <VolumeX size={21} />}
+            </button>
+          </>
+        )}
+
         <RadarMap
           center={LIMA_CENTER}
           previewPlace={previewPlace}

@@ -1,5 +1,5 @@
 import { AlertTriangle, Navigation, OctagonAlert, Share2 } from 'lucide-react';
-import { formatDistance } from '../services/navigation';
+import { formatDistance, formatDuration } from '../services/navigation';
 
 const CONTROL_LABELS = {
   speed_camera: '📷 Cámara de velocidad',
@@ -126,9 +126,21 @@ export default function NavigationHud({
               <span>Iniciar viaje</span>
             </button>
           ) : (
-            <button type="button" className="btn-hud-stop-trip" onClick={onStopTrip}>
-              <span>Viaje en curso • Pausar</span>
-            </button>
+            <div className="hud-trip-eta-pill" role="status" aria-live="polite">
+              <strong>{formatDuration(route.durationMin)}</strong>
+              <span className="hud-eta-sep">•</span>
+              <span>
+                {Number(route.distanceKm) < 1
+                  ? formatDistance(Number(route.distanceKm) * 1000)
+                  : `${Number(route.distanceKm).toFixed(1)} km`}
+              </span>
+              {route.etaText && (
+                <>
+                  <span className="hud-eta-sep">•</span>
+                  <span className="hud-eta-clock">{route.etaText}</span>
+                </>
+              )}
+            </div>
           )}
         </div>
       )}
