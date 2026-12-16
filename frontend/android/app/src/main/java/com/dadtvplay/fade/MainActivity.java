@@ -19,6 +19,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DeviceAccountPlugin.class);
         registerPlugin(NativeVoicePlugin.class);
         registerPlugin(BackgroundNavigationPlugin.class);
+        registerPlugin(NativeSharePlugin.class);
         super.onCreate(savedInstanceState);
 
         // Respetar siempre la barra de estado superior y los botones inferiores de Android

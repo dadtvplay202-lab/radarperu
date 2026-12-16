@@ -2217,6 +2217,7 @@ body,
   display: flex;
   justify-content: flex-start;
   margin-top: 6px;
+  padding-left: 58px;
 }
 
 .btn-hud-start-trip {
@@ -4392,10 +4393,32 @@ body,
     opacity: 0;
     pointer-events: none;
   }
+
+  /* Solo en web/PC: mover el botón de voz abajo a la izquierda para no tapar el velocímetro */
+  .waze-top-voice-fab {
+    top: auto;
+    right: auto;
+    bottom: 20px;
+    left: 16px;
+  }
 }
 
 @media (max-width: 820px) {
   .desktop-sidebar-toggle {
     display: none;
+  }
+
+  /* Ahorro de GPU y batería en celulares: evitar animación infinita 60fps y blur sobre el mapa */
+  .gps-pulse {
+    animation: none !important;
+    opacity: 0.4;
+  }
+
+  .hud-route-bar,
+  .waze-bottom-sheet,
+  .waze-top-menu-fab,
+  .waze-top-voice-fab {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 }

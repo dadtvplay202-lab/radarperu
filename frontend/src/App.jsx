@@ -391,6 +391,8 @@ export default function App() {
   });
   const [permBusyKey, setPermBusyKey] = useState('');
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [isVoiceSearching, setIsVoiceSearching] = useState(false);
+  const voiceSearchRecRef = useRef(null);
   const [voiceTranscriptLive, setVoiceTranscriptLive] = useState('');
   const voiceRecRef = useRef({
     recorder: null,
@@ -425,7 +427,11 @@ export default function App() {
 
   useEffect(() => {
     loadData();
-    const timer = setInterval(loadData, 30000);
+    // Refrescar cada 90 s (ahorra radio 4G/5G y CPU en celular; omite si la pestaña está oculta sin viaje)
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadData();
+    }, 90000);
     return () => clearInterval(timer);
   }, [loadData]);
 
@@ -463,7 +469,7 @@ export default function App() {
         ? haversineMeters(prev.lat, prev.lng, userPosition.lat, userPosition.lng)
         : Infinity;
 
-    if (!gpsActive || !userPosition || (now - prev.at >= 10000 && moved >= 25) || now - prev.at >= 60000) {
+    if (!gpsActive || !userPosition || (now - prev.at >= 30000 && moved >= 100) || now - prev.at >= 120000) {
       lastTelemetryTrackRef.current = {
         lat: userPosition?.lat ?? prev.lat,
         lng: userPosition?.lng ?? prev.lng,
@@ -472,7 +478,7 @@ export default function App() {
       pushTelemetry();
     }
 
-    const timer = setInterval(pushTelemetry, 60000);
+    const timer = setInterval(pushTelemetry, 120000);
     return () => clearInterval(timer);
   }, [gmailAccount?.email, permStatuses, gpsActive, userPosition]);
 
@@ -765,7 +771,8 @@ export default function App() {
     else if (/(cerrad|reja|bloquead|trancad)/.test(norm)) suggestedType = 'road_closed';
     else if (/(obra|construccion|reparacion|zanja)/.test(norm)) suggestedType = 'construction';
     else if (/(trafico|congestion|lento|trancadera)/.test(norm)) suggestedType = 'congestion';
-    else if (/(semaforo|luz roja)/.test(norm)) suggestedType = 'red_light_camera';
+    else if (/(camara.*semaforo|semaforo.*camara|fotopapeleta.*semaforo|luz roja)/.test(norm)) suggestedType = 'red_light_camera';
+    else if (/(semaforos|semaforo)/.test(norm)) suggestedType = 'traffic_light';
     else if (/(movil|portatil)/.test(norm)) suggestedType = 'mobile_radar';
 
     const speedMatch = norm.match(/\b(30|40|50|60|70|80|90|100|110)\b/);
@@ -985,10 +992,14 @@ export default function App() {
       const latStr = lat.toFixed(6);
       const lngStr = lng.toFixed(6);
       const label = place.label || `Ubicación (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
-      const shareUrl = `${window.location.origin}/?lat=${latStr}&lng=${lngStr}&label=${encodeURIComponent(label)}`;
+      const isLocalOrigin =
+        typeof window === 'undefined' ||
+        /^(https?:\/\/)?(localhost|127\.0\.0\.1)(:\d+)?$/i.test(window.location.origin);
+      const publicBase = isLocalOrigin ? 'https://radarperu.dadtvplay.com' : window.location.origin;
+      const shareUrl = `${publicBase}/?lat=${latStr}&lng=${lngStr}&label=${encodeURIComponent(label)}`;
       const gmapsUrl = `https://www.google.com/maps/search/?api=1&query=${latStr},${lngStr}`;
       const wazeUrl = `https://waze.com/ul?ll=${latStr},${lngStr}&navigate=yes`;
-      const waText = `📍 ${label}\n\nRadar Perú:\n${shareUrl}\n\nGoogle Maps:\n${gmapsUrl}\n\nWaze:\n${wazeUrl}`;
+      const waText = `📍 ${label}\n\nFADE / Radar Perú:\n${shareUrl}\n\nGoogle Maps:\n${gmapsUrl}\n\nWaze:\n${wazeUrl}`;
 
       if (mode === 'whatsapp') {
         window.open(
@@ -997,6 +1008,21 @@ export default function App() {
           'noopener,noreferrer'
         );
         return;
+      }
+
+      // En APK Android (Capacitor), abrir la hoja nativa de Android (WhatsApp, Telegram, Copiar link, etc.)
+      const nativeShare = typeof window !== 'undefined' ? window.Capacitor?.Plugins?.NativeShare : null;
+      if (mode !== 'copy' && nativeShare?.share) {
+        try {
+          await nativeShare.share({
+            title: `FADE — ${label}`,
+            text: waText,
+            dialogTitle: 'Compartir ubicación con',
+          });
+          return;
+        } catch {
+          // Continuar al respaldo web si falla
+        }
       }
 
       if (mode !== 'copy' && typeof navigator !== 'undefined' && navigator.share) {
@@ -1100,13 +1126,25 @@ export default function App() {
 
     // 1. Con ruta activa: siempre mostrar los que están sobre/cerca de la ruta (<= 300 m)
     //    y si el usuario amplía a nivel de calle (zoom >= 14), mostrar también los cercanos en vista.
+    //    Los semáforos normales (traffic_light) solo aparecen al acercarse a la ruta (zoom >= 15 o <= 600 m del GPS sobre la ruta).
     if (route?.polyline?.length) {
-      if (mapZoom >= 14) return baseRadars;
       const sampleStep = Math.max(1, Math.floor(route.polyline.length / 100));
       return baseRadars.filter((radar) => {
         const lat = Number(radar.latitude);
         const lng = Number(radar.longitude);
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+
+        if (radar.type === 'traffic_light' && filterType !== 'traffic_light') {
+          const nearRoute = distanceToPolylineMeters({ lat, lng }, route.polyline) <= 50;
+          if (!nearRoute) return mapZoom >= 16;
+          if (mapZoom >= 15) return true;
+          if (gpsActive && userPosition) {
+            return haversineMeters(userPosition.lat, userPosition.lng, lat, lng) <= 600;
+          }
+          return false;
+        }
+
+        if (mapZoom >= 14) return true;
         for (let i = 0; i < route.polyline.length; i += sampleStep) {
           const [pLat, pLng] = route.polyline[i];
           if (haversineMeters(lat, lng, pLat, pLng) <= 300) return true;
@@ -1116,21 +1154,25 @@ export default function App() {
     }
 
     // 2. Sin ruta pero con GPS activo: mostrar los cercanos al vehículo (<= 2.5 km) o si zoom >= 13
+    //    Los semáforos normales solo aparecen al acercar el mapa (zoom >= 15) o muy cerca del vehículo (<= 600 m).
     if (gpsActive && userPosition) {
-      if (mapZoom >= 13) return baseRadars;
-      return baseRadars.filter(
-        (radar) =>
-          haversineMeters(
-            userPosition.lat,
-            userPosition.lng,
-            Number(radar.latitude),
-            Number(radar.longitude)
-          ) <= 2500
-      );
+      return baseRadars.filter((radar) => {
+        const lat = Number(radar.latitude);
+        const lng = Number(radar.longitude);
+        const dist = haversineMeters(userPosition.lat, userPosition.lng, lat, lng);
+        if (radar.type === 'traffic_light' && filterType !== 'traffic_light') {
+          return mapZoom >= 15 || dist <= 600;
+        }
+        return mapZoom >= 13 || dist <= 2500;
+      });
     }
 
-    // 3. Explorando el mapa sin ruta ni GPS: aparecen al ampliar (zoom >= 12)
-    return mapZoom >= 12 ? baseRadars : [];
+    // 3. Explorando el mapa sin ruta ni GPS: aparecen al ampliar (zoom >= 12; semáforos desde zoom >= 15)
+    if (mapZoom < 12) return [];
+    return baseRadars.filter(
+      (radar) =>
+        radar.type !== 'traffic_light' || filterType === 'traffic_light' || mapZoom >= 15
+    );
   }, [radars, filterType, showSpeedBumps, repositionMode, route, gpsActive, userPosition, mapZoom]);
 
   // Mostrar reportes comunitarios con la misma regla de zoom que peajes/cámaras (desaparecen al alejar < 12)
@@ -1371,7 +1413,9 @@ export default function App() {
               ? 'Peaje adelante'
               : upcomingRadar.type === 'speed_bump'
                 ? 'Rompemuelles o bache adelante'
-                : 'Radar de velocidad';
+                : upcomingRadar.type === 'traffic_light'
+                  ? 'Semáforo adelante'
+                  : 'Radar de velocidad';
       const limitText = upcomingRadar.speed_limit_kmh
         ? ` Límite ${upcomingRadar.speed_limit_kmh} kilómetros por hora.`
         : '';
@@ -1633,13 +1677,20 @@ export default function App() {
     }
   }, [gpsActive, userPosition, drivingMode, showToast]);
 
+  const lastGpsUpdateAtRef = useRef(0);
   const processGpsReading = useCallback(
     ({ lat, lng, accuracy = 25, speedMs = 0, rawHeading = null }) => {
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      const now = Date.now();
       const prev = lastGpsPointRef.current;
 
       // Descartar lecturas muy imprecisas (> 65 m) si ya tenemos posición previa
       if (prev && accuracy > 65) {
+        return;
+      }
+
+      // Evitar doble renderizado por segundo si llegan lecturas del WebView y servicio nativo a la vez
+      if (prev && now - lastGpsUpdateAtRef.current < 900) {
         return;
       }
 
@@ -1650,6 +1701,7 @@ export default function App() {
       if (prev && movedMeters < 4 && speedKmh < 2) {
         return;
       }
+      lastGpsUpdateAtRef.current = now;
 
       // Si el dispositivo no reporta heading, calcularlo por desplazamiento real (>= 6 m)
       let heading =
@@ -1735,6 +1787,7 @@ export default function App() {
 
   // Activar GPS y centrar el mapa automáticamente al abrir el APK o la web
   const autoGpsStartedRef = useRef(false);
+  const pendingWebInitialCenterRef = useRef(false);
   useEffect(() => {
     if (autoGpsStartedRef.current) return;
     autoGpsStartedRef.current = true;
@@ -1747,6 +1800,8 @@ export default function App() {
         params.get('url') ||
         params.get('q')
     );
+    const isDesktopWeb =
+      !window.Capacitor?.isNativePlatform?.() && window.innerWidth >= 821;
     if (startGpsWatch()) {
       startBackgroundSession({
         subtitle: 'GPS y alertas de radar activos',
@@ -1757,9 +1812,42 @@ export default function App() {
       } else {
         setFollowGps(true);
         setRecenterGpsKey((k) => k + 1);
+        if (isDesktopWeb) {
+          pendingWebInitialCenterRef.current = true;
+          // En PC/Web al recargar (F5), pedir también lectura inmediata por Wi-Fi/caché del navegador
+          if ('geolocation' in navigator) {
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                processGpsReading({
+                  lat: pos.coords.latitude,
+                  lng: pos.coords.longitude,
+                  accuracy: pos.coords.accuracy ?? 100,
+                  speedMs: pos.coords.speed ?? 0,
+                  rawHeading:
+                    typeof pos.coords.heading === 'number' && !Number.isNaN(pos.coords.heading)
+                      ? pos.coords.heading
+                      : null,
+                });
+              },
+              () => {},
+              { enableHighAccuracy: false, maximumAge: 60000, timeout: 8000 }
+            );
+          }
+        }
       }
     }
-  }, [startGpsWatch, handleNativeBgLocation]);
+  }, [startGpsWatch, handleNativeBgLocation, processGpsReading]);
+
+  // Solo en PC/Web: al recibir la primera coordenada GPS tras cargar/recargar, centrar como si se hiciera clic en "Centrar GPS"
+  useEffect(() => {
+    if (!pendingWebInitialCenterRef.current || !gpsActive || !userPosition) return;
+    pendingWebInitialCenterRef.current = false;
+    setFollowGps(true);
+    const t = setTimeout(() => {
+      setRecenterGpsKey((k) => k + 1);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [gpsActive, userPosition]);
 
   const toggleGps = () => {
     if (gpsActive) {
@@ -2098,15 +2186,16 @@ export default function App() {
   }, [route]);
 
   useEffect(() => {
-    if (!tripActive || !gpsActive || !userPosition || !destination) return undefined;
+    if (!tripActive || !gpsActive || !destination) return undefined;
     const trafficTimer = setInterval(() => {
-      if (!reroutingRef.current) {
+      const curPos = lastGpsPointRef.current;
+      if (curPos && !reroutingRef.current) {
         reroutingRef.current = true;
-        calculateRoute(userPosition, destination, { preserveFollow: true });
+        calculateRoute(curPos, destination, { preserveFollow: true });
       }
-    }, 90000);
+    }, 180000);
     return () => clearInterval(trafficTimer);
-  }, [tripActive, gpsActive, userPosition, destination, calculateRoute]);
+  }, [tripActive, gpsActive, destination, calculateRoute]);
 
   // Algoritmo de aprendizaje: graba el recorrido real del conductor y guarda su ruta preferida al llegar
   useEffect(() => {
@@ -2469,6 +2558,95 @@ export default function App() {
     if (places?.length === 1 && !typingRef.current) {
       if (target === 'origin') handleSelectOrigin(places[0]);
       else handleSelectDestination(places[0]);
+    }
+  };
+
+  const handleVoiceSearchDestination = async () => {
+    // Si ya estaba escuchando en web, detener
+    if (isVoiceSearching && voiceSearchRecRef.current) {
+      try {
+        voiceSearchRecRef.current.stop();
+      } catch {
+        // ignorar
+      }
+      voiceSearchRecRef.current = null;
+      setIsVoiceSearching(false);
+      return;
+    }
+
+    const applySpokenDestination = async (rawText) => {
+      const cleaned = String(rawText || '')
+        .trim()
+        .replace(/^(ir a|ll[eé]vame a|quiero ir a|buscar|busca|direcci[oó]n|vamos a)\s+/i, '')
+        .trim();
+      if (!cleaned) {
+        showToast('No se escuchó ningún destino');
+        return;
+      }
+      typingRef.current = null;
+      setDestQuery(cleaned);
+      setMobileSheetOpen(true);
+      const places = await runSearch('dest', cleaned, { explicit: true });
+      if (places?.length === 1) {
+        handleSelectDestination(places[0]);
+      }
+    };
+
+    // 1. En APK Android (Capacitor), usar reconocimiento de voz nativo de Android
+    const nativeVoice = window.Capacitor?.Plugins?.NativeVoice;
+    if (nativeVoice?.listen) {
+      setIsVoiceSearching(true);
+      try {
+        const res = await nativeVoice.listen({ prompt: '¿Adónde vas?' });
+        if (res?.text) {
+          await applySpokenDestination(res.text);
+        }
+      } catch {
+        showToast('Usa el micrófono de tu teclado para dictar el destino');
+      } finally {
+        setIsVoiceSearching(false);
+      }
+      return;
+    }
+
+    // 2. En Web (Chrome / Edge), usar Web Speech API
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      showToast('Tu navegador no soporta dictado; usa el micrófono del teclado');
+      return;
+    }
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'es-PE';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      voiceSearchRecRef.current = rec;
+      setIsVoiceSearching(true);
+      showToast('🎤 Di el destino al que quieres ir...');
+
+      rec.onresult = (event) => {
+        const spoken = event.results?.[0]?.[0]?.transcript || '';
+        setIsVoiceSearching(false);
+        voiceSearchRecRef.current = null;
+        if (spoken) {
+          applySpokenDestination(spoken);
+        }
+      };
+      rec.onerror = () => {
+        setIsVoiceSearching(false);
+        voiceSearchRecRef.current = null;
+        showToast('No se pudo escuchar el destino. Intenta de nuevo.');
+      };
+      rec.onend = () => {
+        setIsVoiceSearching(false);
+        voiceSearchRecRef.current = null;
+      };
+      rec.start();
+    } catch {
+      setIsVoiceSearching(false);
+      voiceSearchRecRef.current = null;
+      showToast('No se pudo activar el micrófono');
     }
   };
 
@@ -3430,6 +3608,7 @@ export default function App() {
                           <option value="all">Todas las alertas</option>
                           <option value="speed_camera">📷 Cámaras de velocidad</option>
                           <option value="red_light_camera">🚦 Cámaras de semáforo</option>
+                          <option value="traffic_light">🚦 Semáforos</option>
                           <option value="mobile_radar">📡 Radares móviles</option>
                           <option value="police_control">🚓 Controles policiales</option>
                           <option value="school_zone">🚸 Zonas escolares</option>
@@ -3662,10 +3841,10 @@ export default function App() {
                       )}
                       <button
                         type="button"
-                        className={`waze-pill-icon-btn ${isRecordingVoice ? 'recording' : ''}`}
-                        onClick={toggleVoiceRecording}
-                        aria-label="Reporte de voz"
-                        title="Hablar / Reporte de voz"
+                        className={`waze-pill-icon-btn ${isVoiceSearching ? 'recording' : ''}`}
+                        onClick={handleVoiceSearchDestination}
+                        aria-label="Buscar destino por voz"
+                        title="Dictar destino por voz"
                       >
                         <Mic size={18} />
                       </button>

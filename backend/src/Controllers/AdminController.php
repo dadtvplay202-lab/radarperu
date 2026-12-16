@@ -699,7 +699,7 @@ final class AdminController
             ? (int) $body['speed_limit_kmh']
             : ($vr['suggested_speed_limit'] !== null ? (int) $vr['suggested_speed_limit'] : null);
 
-        $radarTypes = ['speed_camera', 'mobile_radar', 'red_light_camera', 'police_control', 'school_zone', 'hazard', 'toll_booth', 'speed_bump'];
+        $radarTypes = ['speed_camera', 'mobile_radar', 'red_light_camera', 'police_control', 'school_zone', 'hazard', 'toll_booth', 'speed_bump', 'traffic_light'];
         $trafficCats = ['congestion', 'accident', 'broken_vehicle', 'road_closed', 'construction', 'detour', 'weather', 'flooded_street'];
 
         if ($target === 'traffic' || in_array($type, $trafficCats, true)) {
@@ -727,6 +727,7 @@ final class AdminController
                 'red_light_camera' => 'Cámara de semáforo (reporte de voz)',
                 'mobile_radar' => 'Radar móvil (reporte de voz)',
                 'speed_bump' => 'Rompemuelles / Bache (reporte de voz)',
+                'traffic_light' => 'Semáforo (reporte de voz)',
                 default => 'Cámara de velocidad (reporte de voz)',
             };
             $ins = $this->db->prepare(

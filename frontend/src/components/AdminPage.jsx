@@ -779,6 +779,7 @@ export default function AdminPage() {
                               >
                                 <option value="speed_camera">📷 Cámara de velocidad</option>
                                 <option value="red_light_camera">🚦 Cámara de semáforo</option>
+                                <option value="traffic_light">🚦 Semáforo</option>
                                 <option value="police_control">🚓 Operativo policial</option>
                                 <option value="mobile_radar">📡 Radar móvil</option>
                                 <option value="speed_bump">〰️ Rompemuelles / Bache</option>

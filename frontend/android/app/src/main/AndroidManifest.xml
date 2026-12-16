@@ -75,10 +75,13 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
-    <!-- Permitir a Android 11+ enlazar el motor nativo de voz (TextToSpeech) -->
+    <!-- Permitir a Android 11+ enlazar el motor nativo de voz (TTS) y dictado de destino -->
     <queries>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
     </queries>
 </manifest>

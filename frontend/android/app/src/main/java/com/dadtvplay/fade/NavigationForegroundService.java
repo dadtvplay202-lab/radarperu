@@ -167,30 +167,35 @@ public class NavigationForegroundService extends Service {
             @Override public void onProviderDisabled(String provider) {}
         };
 
+        boolean gpsEnabled = false;
         try {
             if (hasFine && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 locationManager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
-                    1000L,
-                    2.0f,
+                    2000L,
+                    4.0f,
                     gpsListener,
                     Looper.getMainLooper()
                 );
+                gpsEnabled = true;
             }
         } catch (Exception ignored) {
         }
 
-        try {
-            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.NETWORK_PROVIDER,
-                    3000L,
-                    5.0f,
-                    netListener,
-                    Looper.getMainLooper()
-                );
+        // Usar NETWORK_PROVIDER solo como respaldo si GPS no está disponible (evita doble radio y calentamiento)
+        if (!gpsEnabled) {
+            try {
+                if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    locationManager.requestLocationUpdates(
+                        LocationManager.NETWORK_PROVIDER,
+                        4000L,
+                        8.0f,
+                        netListener,
+                        Looper.getMainLooper()
+                    );
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
     }
 

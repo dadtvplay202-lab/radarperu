@@ -22,6 +22,7 @@ final class RadarController
         'hazard',
         'toll_booth',
         'speed_bump',
+        'traffic_light',
     ];
 
     public function __construct(private PDO $db)
@@ -34,9 +35,9 @@ final class RadarController
         try {
             $col = $this->db->query("SHOW COLUMNS FROM radars LIKE 'type'")->fetch();
             $enumDef = (string) ($col['Type'] ?? '');
-            if ($enumDef !== '' && !str_contains($enumDef, "'speed_bump'")) {
+            if ($enumDef !== '' && (!str_contains($enumDef, "'speed_bump'") || !str_contains($enumDef, "'traffic_light'"))) {
                 $this->db->exec(
-                    "ALTER TABLE radars MODIFY COLUMN type ENUM('speed_camera','mobile_radar','red_light_camera','police_control','school_zone','hazard','toll_booth','speed_bump') NOT NULL DEFAULT 'speed_camera'"
+                    "ALTER TABLE radars MODIFY COLUMN type ENUM('speed_camera','mobile_radar','red_light_camera','police_control','school_zone','hazard','toll_booth','speed_bump','traffic_light') NOT NULL DEFAULT 'speed_camera'"
                 );
             }
         } catch (\Throwable $e) {

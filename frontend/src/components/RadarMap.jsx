@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Circle,
   MapContainer,
@@ -32,6 +32,7 @@ const RADAR_META = {
   hazard: { label: 'Peligro vial', color: '#a855f7', badge: '⚠️' },
   toll_booth: { label: 'Peaje', color: '#0d9488', badge: '💰' },
   speed_bump: { label: 'Rompemuelles / Bache', color: '#d97706', badge: '〰️' },
+  traffic_light: { label: 'Semáforo', color: '#16a34a', badge: '🚦' },
 };
 
 function TollRates({ description, radar }) {
@@ -254,11 +255,15 @@ const userGpsIcon = L.divIcon({
   iconAnchor: [12, 12],
 });
 
+const USER_CAR_ICON_CACHE = new Map();
+
 function createUserCarIcon(angleDeg = 0) {
-  const safeAngle = Number.isFinite(angleDeg) ? Math.round(angleDeg) : 0;
-  return L.divIcon({
+  const bucket = Number.isFinite(angleDeg) ? ((Math.round(angleDeg / 5) * 5) % 360 + 360) % 360 : 0;
+  const cached = USER_CAR_ICON_CACHE.get(bucket);
+  if (cached) return cached;
+  const icon = L.divIcon({
     className: 'custom-gps-icon',
-    html: `<div class="gps-car-wrap" style="transform: rotate(${safeAngle}deg)">
+    html: `<div class="gps-car-wrap" style="transform: rotate(${bucket}deg)">
       <div class="gps-pulse"></div>
       <svg viewBox="0 0 40 40" width="34" height="34" class="gps-car-svg" aria-hidden="true">
         <rect x="10" y="4" width="20" height="32" rx="7" fill="#2563eb" stroke="#ffffff" stroke-width="2.4"/>
@@ -271,6 +276,8 @@ function createUserCarIcon(angleDeg = 0) {
     iconSize: [38, 38],
     iconAnchor: [19, 19],
   });
+  USER_CAR_ICON_CACHE.set(bucket, icon);
+  return icon;
 }
 
 const originIcon = L.divIcon({
@@ -494,10 +501,11 @@ function MapController({
     };
 
     const markUserInteraction = () => {
-      if (isProgrammaticMoveRef.current) return;
       const { gpsActive: active, userPosition: gpsPos } = latestStateRef.current;
       if (!active || !gpsPos) return;
 
+      // El usuario tomó control manual del mapa: pausar auto-centrado por 10 s
+      isProgrammaticMoveRef.current = false;
       userPausedUntilRef.current = Date.now() + USER_PAN_RECENTER_MS;
       clearRecenterTimer();
       recenterTimerRef.current = setTimeout(() => {
@@ -566,6 +574,7 @@ function MapController({
   useEffect(() => {
     const t = setTimeout(() => {
       map.invalidateSize({ animate: false });
+      if (Date.now() < userPausedUntilRef.current) return;
       if (gpsActive && userPosition && (drivingView || tripActive || followGps)) {
         moveToGpsPosition(userPosition, drivingView, tripActive);
       }
@@ -630,6 +639,9 @@ function MapController({
   }, [routePolyline, followGps, tripActive, map]);
 
   useEffect(() => {
+    if (Date.now() < userPausedUntilRef.current) {
+      return;
+    }
     if (typeof map.setBearing === 'function' && typeof bearing === 'number') {
       const current = typeof map.getBearing === 'function' ? map.getBearing() : 0;
       if (Math.abs(current - bearing) > 0.5) {
@@ -693,7 +705,7 @@ function MapClickHandler({ onMapClick }) {
   return null;
 }
 
-export default function RadarMap({
+function RadarMap({
   center,
   previewPlace,
   gpsActive = false,
@@ -754,20 +766,22 @@ export default function RadarMap({
       zoomDelta={0.5}
       className="radar-map"
       zoomControl={false}
+      preferCanvas={true}
       rotate={true}
       touchRotate={true}
       shiftKeyRotate={true}
       rotateControl={false}
       bearing={bearing}
     >
-      {/* Capa base OpenStreetMap con buffer ampliado para zonas sin señal */}
+      {/* Capa base OpenStreetMap optimizada para bajo consumo de RAM/GPU en móviles */}
       <TileLayer
         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
         url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         maxNativeZoom={17}
         maxZoom={19}
-        keepBuffer={6}
-        updateWhenIdle={false}
+        keepBuffer={2}
+        updateWhenIdle={true}
+        updateWhenZooming={false}
       />
 
       {/* Capa visual de tráfico en vivo TomTom (verde/ámbar/rojo en todas las vías) */}
@@ -780,6 +794,9 @@ export default function RadarMap({
           }
           opacity={0.85}
           maxZoom={19}
+          keepBuffer={1}
+          updateWhenIdle={true}
+          updateWhenZooming={false}
         />
       )}
 
@@ -930,8 +947,9 @@ export default function RadarMap({
         </Marker>
       )}
 
-      {/* Rutas alternativas (siempre debajo de la ruta activa dentro de overlayPane, y debajo de todos los iconos) */}
-      {routeAlternatives.map((alt, idx) => {
+      {/* Rutas alternativas (ocultas cuando el viaje está iniciado) */}
+      {!tripActive &&
+        routeAlternatives.map((alt, idx) => {
         if (idx === selectedRouteIdx || !alt?.polyline?.length) return null;
         return (
           <Fragment key={`alt-route-${idx}`}>
@@ -1227,3 +1245,5 @@ export default function RadarMap({
     </MapContainer>
   );
 }
+
+export default memo(RadarMap);

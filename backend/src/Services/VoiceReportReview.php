@@ -221,7 +221,13 @@ final class VoiceReportReview
                 'target' => 'radar',
                 'type' => 'red_light_camera',
                 'label' => 'Cámara de semáforo',
-                'pattern' => 'camara de semaforo|fotopapeleta de semaforo|camara semaforo|luz roja|semaforo',
+                'pattern' => 'camara de semaforo|camara en semaforo|semaforo con camara|fotopapeleta de semaforo|fotopapeleta en semaforo|camara semaforo|luz roja',
+            ],
+            [
+                'target' => 'radar',
+                'type' => 'traffic_light',
+                'label' => 'Semáforo',
+                'pattern' => 'semaforos|semaforo',
             ],
             [
                 'target' => 'radar',

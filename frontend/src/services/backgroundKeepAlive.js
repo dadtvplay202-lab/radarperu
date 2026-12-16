@@ -65,6 +65,7 @@ export function startBackgroundSession({
   }
 
   // En APK Android (Capacitor), iniciar Foreground Service real de ubicación (LocationManager + WakeLock)
+  // No reproducir pista de audio silenciosa en bucle en el APK para ahorrar batería y evitar calentamiento.
   const nativeBg = getNativeBgNav();
   if (nativeBg?.start) {
     try {
@@ -82,6 +83,7 @@ export function startBackgroundSession({
           subtitle,
         })
         .catch(() => {});
+      return;
     } catch {
       // Continuar con respaldo web
     }

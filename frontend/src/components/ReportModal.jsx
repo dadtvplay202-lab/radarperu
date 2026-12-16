@@ -5,14 +5,29 @@ import { fetchRoadSpeedLimit, haversineMeters } from '../services/navigation';
 const DEPARTMENTS = [
   'Lima',
   'Callao',
-  'Arequipa',
-  'La Libertad',
-  'Cusco',
-  'Piura',
-  'Lambayeque',
-  'Junín',
+  'Amazonas',
   'Áncash',
+  'Apurímac',
+  'Arequipa',
+  'Ayacucho',
+  'Cajamarca',
+  'Cusco',
+  'Huancavelica',
+  'Huánuco',
   'Ica',
+  'Junín',
+  'La Libertad',
+  'Lambayeque',
+  'Loreto',
+  'Madre de Dios',
+  'Moquegua',
+  'Pasco',
+  'Piura',
+  'Puno',
+  'San Martín',
+  'Tacna',
+  'Tumbes',
+  'Ucayali',
 ];
 
 export default function ReportModal({
@@ -653,7 +668,9 @@ export default function ReportModal({
                   placeholder={
                     type === 'speed_bump'
                       ? 'Ej. Rompemuelle Av. Túpac Amaru / Bache profundo'
-                      : 'Ej. Cámara Av. Javier Prado Oeste'
+                      : type === 'traffic_light'
+                        ? 'Ej. Semáforo Av. 28 de Julio con Av. Grau'
+                        : 'Ej. Cámara Av. Javier Prado Oeste'
                   }
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
@@ -666,6 +683,7 @@ export default function ReportModal({
                   <select value={type} onChange={(e) => setType(e.target.value)}>
                     <option value="speed_camera">Cámara de velocidad</option>
                     <option value="red_light_camera">Cámara de semáforo</option>
+                    <option value="traffic_light">🚦 Semáforo</option>
                     <option value="mobile_radar">Radar móvil</option>
                     <option value="police_control">Control policial</option>
                     <option value="school_zone">Zona escolar</option>
@@ -681,8 +699,16 @@ export default function ReportModal({
                     type="number"
                     min="10"
                     max="130"
-                    value={type === 'school_zone' ? '30' : type === 'speed_bump' ? '' : speedLimit}
-                    disabled={type === 'school_zone' || type === 'speed_bump'}
+                    value={
+                      type === 'school_zone'
+                        ? '30'
+                        : type === 'speed_bump' || type === 'traffic_light'
+                          ? ''
+                          : speedLimit
+                    }
+                    disabled={
+                      type === 'school_zone' || type === 'speed_bump' || type === 'traffic_light'
+                    }
                     onChange={(e) => setSpeedLimit(e.target.value)}
                   />
                 </label>

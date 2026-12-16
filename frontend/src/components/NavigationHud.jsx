@@ -10,6 +10,7 @@ const CONTROL_LABELS = {
   hazard: '⚠️ Peligro vial',
   toll_booth: '💰 Peaje',
   speed_bump: '〰️ Rompemuelles / Bache',
+  traffic_light: '🚦 Semáforo',
 };
 
 const TRAFFIC_ALERT_LABELS = {
