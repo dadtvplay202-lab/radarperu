@@ -675,10 +675,21 @@ function MapController({
   }, [bearing, map]);
 
   useEffect(() => {
-    const handleRotate = () => {
+    let rotateTimer = null;
+    let lastReportedBearing = null;
+    const commitBearing = () => {
+      rotateTimer = null;
       if (typeof map.getBearing === 'function' && onBearingChange) {
-        onBearingChange(Math.round(map.getBearing()));
+        const next = Math.round(map.getBearing());
+        if (next !== lastReportedBearing) {
+          lastReportedBearing = next;
+          onBearingChange(next);
+        }
       }
+    };
+    const handleRotate = () => {
+      if (rotateTimer) return;
+      rotateTimer = setTimeout(commitBearing, 120);
     };
     const handleZoom = () => {
       if (onZoomChange) {
@@ -686,9 +697,12 @@ function MapController({
       }
     };
     map.on('rotate', handleRotate);
+    map.on('rotateend', commitBearing);
     map.on('zoomend', handleZoom);
     return () => {
+      if (rotateTimer) clearTimeout(rotateTimer);
       map.off('rotate', handleRotate);
+      map.off('rotateend', commitBearing);
       map.off('zoomend', handleZoom);
     };
   }, [map, onBearingChange, onZoomChange]);

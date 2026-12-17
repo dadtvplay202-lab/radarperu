@@ -165,8 +165,12 @@ export default function VectorBasemapLayer({ bearing = 0, onReadyChange }) {
         attributionControl: false,
         fadeDuration: 0,
         preserveDrawingBuffer: false,
-        maxTileCacheSize: 60,
-        pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+        maxTileCacheSize: 50,
+        pixelRatio:
+          typeof window !== 'undefined' &&
+          (window.Capacitor?.isNativePlatform?.() || window.innerWidth <= 820)
+            ? Math.min(window.devicePixelRatio || 1, 1.5)
+            : Math.min(window.devicePixelRatio || 1, 2),
         renderWorldCopies: false,
         crossSourceCollisions: false,
         refreshExpiredTiles: false,
@@ -211,14 +215,25 @@ export default function VectorBasemapLayer({ bearing = 0, onReadyChange }) {
     };
     syncRef.current = syncCamera;
 
+    let resizeTimer = null;
+    let lastSize = { w: 0, h: 0 };
     const handleResize = () => {
       if (!glMapRef.current) return;
-      try {
-        glMapRef.current.resize();
-        syncCamera();
-      } catch {
-        // Ignorar
-      }
+      const w = leafletContainer.clientWidth || 0;
+      const h = leafletContainer.clientHeight || 0;
+      if (w === lastSize.w && h === lastSize.h) return;
+      lastSize = { w, h };
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null;
+        if (!glMapRef.current) return;
+        try {
+          glMapRef.current.resize();
+          syncCamera();
+        } catch {
+          // Ignorar
+        }
+      }, 160);
     };
 
     const markVectorReady = () => {
@@ -270,6 +285,7 @@ export default function VectorBasemapLayer({ bearing = 0, onReadyChange }) {
     resizeObserver?.observe(leafletContainer);
 
     return () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
       resizeObserver?.disconnect();
       if (rafId) cancelAnimationFrame(rafId);
       syncRef.current = null;
