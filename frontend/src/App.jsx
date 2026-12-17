@@ -232,6 +232,7 @@ export default function App() {
   const lastGpsPointRef = useRef(null);
   const lastRerouteAtRef = useRef(0);
   const reroutingRef = useRef(false);
+  const offRouteCountRef = useRef(0);
   const wakeLockRef = useRef(null);
   const [activeRadarAlert, setActiveRadarAlert] = useState(null);
   const [activeTrafficAlert, setActiveTrafficAlert] = useState(null);
@@ -366,7 +367,7 @@ export default function App() {
   const [mobileSheetOpen, setMobileSheetOpen] = useState(true);
   const [desktopPanelCollapsed, setDesktopPanelCollapsed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [menuSection, setMenuSection] = useState('places'); // 'places' | 'alerts' | 'hazards' | 'report' | 'tools'
+  const [menuSection, setMenuSection] = useState(''); // '' | 'places' | 'alerts' | 'hazards' | 'report' | 'tools'
   const [showFullPlanner, setShowFullPlanner] = useState(false);
   const [savedPlaces, setSavedPlaces] = useState(() => loadSavedPlaces());
   const [timeline, setTimeline] = useState(() => loadVisitTimeline());
@@ -2357,25 +2358,41 @@ export default function App() {
     }
   };
 
-  // Recálculo automático si el vehículo se desvía más de 55 m de la ruta
+  // Recálculo automático solo en movimiento real (>= 8 km/h) y desvío sostenido (> 75 m en 2 lecturas seguidas)
   useEffect(() => {
-    if (!tripActive || !gpsActive || !userPosition || !route?.polyline?.length || !destination) return;
+    if (!tripActive || !gpsActive || !userPosition || !route?.polyline?.length || !destination) {
+      offRouteCountRef.current = 0;
+      return;
+    }
     if ((userPosition.accuracy ?? 20) > 40) return;
     if (reroutingRef.current) return;
 
-    const now = Date.now();
-    if (now - lastRerouteAtRef.current < 12000) return;
+    // Nunca recalcular por desvío si el vehículo está detenido o maniobrando lento (< 8 km/h)
+    if ((userPosition.speedKmh ?? 0) < 8) {
+      offRouteCountRef.current = 0;
+      return;
+    }
 
     const deviation = distanceToPolylineMeters(userPosition, route.polyline);
-    if (deviation > 55) {
-      lastRerouteAtRef.current = now;
-      reroutingRef.current = true;
-      showToast('Desvío detectado, recalculando ruta...');
-      if (voiceAlerts) {
-        speakSpanish('Desvío detectado. Recalculando ruta.', { interrupt: true });
-      }
-      calculateRoute(userPosition, destination, { preserveFollow: true });
+    if (deviation <= 75) {
+      offRouteCountRef.current = 0;
+      return;
     }
+
+    offRouteCountRef.current += 1;
+    if (offRouteCountRef.current < 2) return;
+
+    const now = Date.now();
+    if (now - lastRerouteAtRef.current < 18000) return;
+
+    offRouteCountRef.current = 0;
+    lastRerouteAtRef.current = now;
+    reroutingRef.current = true;
+    showToast('Desvío detectado, recalculando ruta...');
+    if (voiceAlerts) {
+      speakSpanish('Desvío detectado. Recalculando ruta.', { interrupt: true });
+    }
+    calculateRoute(userPosition, destination, { preserveFollow: true });
   }, [tripActive, gpsActive, userPosition, route, destination, voiceAlerts, calculateRoute, showToast]);
 
   // Combina sitios guardados (Casa, Trabajo, Favoritos), cronología sincronizada por Gmail y búsquedas recientes
@@ -3289,6 +3306,27 @@ export default function App() {
     }
   };
 
+  // Finalizar automáticamente el modo reubicación tras 10 s sin mover/tocar la pantalla
+  useEffect(() => {
+    if (!repositionMode || pendingRadarMove) return undefined;
+    let timer = null;
+    const armTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        setRepositionMode(false);
+        showToast('Modo reubicación finalizado automáticamente');
+      }, 10000);
+    };
+
+    armTimer();
+    const events = ['pointerdown', 'pointermove', 'touchstart', 'touchmove', 'wheel', 'keydown'];
+    events.forEach((ev) => window.addEventListener(ev, armTimer, { passive: true }));
+    return () => {
+      if (timer) clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, armTimer));
+    };
+  }, [repositionMode, pendingRadarMove, showToast]);
+
   const handleMoveRadar = (id, lat, lng) => {
     if (!canMoveRadars || !gmailAccount?.email) {
       showToast('No tienes permiso para mover radares');
@@ -3742,9 +3780,14 @@ export default function App() {
                             setMenuOpen(false);
                             setRepositionMode((v) => {
                               const next = !v;
+                              if (next) {
+                                setAutoRotateGps(false);
+                                setBearing(0);
+                                setFollowGps(false);
+                              }
                               showToast(
                                 next
-                                  ? 'Modo reubicación activo: arrastra cámaras o grifos'
+                                  ? 'Modo reubicación activo: arrastra cámaras, semáforos o grifos'
                                   : 'Modo reubicación desactivado'
                               );
                               return next;
@@ -4664,6 +4707,7 @@ export default function App() {
                 setMenuOpen((v) => {
                   const next = !v;
                   if (next) {
+                    setMenuSection('');
                     setMobileSheetOpen(true);
                     setDesktopPanelCollapsed(false);
                   }
@@ -4784,6 +4828,7 @@ export default function App() {
                 className={`fab fab-sm ${autoRotateGps && gpsActive ? 'fab-active' : ''}`}
                 onClick={() => {
                   if (bearing !== 0) {
+                    setAutoRotateGps(false);
                     setBearing(0);
                     showToast('Mapa orientado al Norte');
                   } else {

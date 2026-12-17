@@ -38,8 +38,8 @@ const LABEL_MINZOOM = {
   poi_r1: 13,
   poi_transit: 12.5,
   'highway-name-path': 14.5,
-  'highway-name-minor': 13.5,
-  'highway-name-major': 10.5,
+  'highway-name-minor': 13.2,
+  'highway-name-major': 8.5,
   waterway_line_label: 9,
 };
 
@@ -74,7 +74,53 @@ function tuneLabelLayers(glMap) {
         }
       }
       if (layer.id.startsWith('highway-name')) {
-        glMap.setLayoutProperty(layer.id, 'symbol-spacing', 220);
+        // Priorizar siempre el nombre en español (evita "Miguel Grau Avenue" en inglés)
+        glMap.setLayoutProperty(layer.id, 'text-field', [
+          'coalesce',
+          ['get', 'name:es'],
+          ['get', 'name:latin'],
+          ['get', 'name'],
+        ]);
+        if (layer.id === 'highway-name-major') {
+          // Incluir autopistas ("motorway") como Panamericana Norte/Sur, Línea Amarilla, Evitamiento y Carretera Central
+          glMap.setFilter(layer.id, [
+            'match',
+            ['get', 'class'],
+            ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'],
+            true,
+            false,
+          ]);
+          glMap.setLayoutProperty(layer.id, 'symbol-spacing', 180);
+          glMap.setLayoutProperty(layer.id, 'text-padding', 1);
+          glMap.setLayoutProperty(layer.id, 'text-size', [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            9,
+            11,
+            12,
+            12.5,
+            15,
+            13.5,
+          ]);
+        } else {
+          glMap.setLayoutProperty(layer.id, 'symbol-spacing', 200);
+          glMap.setLayoutProperty(layer.id, 'text-padding', 1);
+        }
+        glMap.setPaintProperty(layer.id, 'text-color', '#0f172a');
+        glMap.setPaintProperty(layer.id, 'text-halo-color', '#ffffff');
+        glMap.setPaintProperty(layer.id, 'text-halo-width', 2);
+        glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
+      } else if (layer.id === 'highway-shield-non-us') {
+        // Espaciar los escudos cortos (PE-1N, LA) para que no tapen el nombre completo de la autopista/avenida
+        glMap.setLayoutProperty(layer.id, 'symbol-spacing', 380);
+      } else if (layer.id.startsWith('poi_') || layer.id.startsWith('label_')) {
+        glMap.setPaintProperty(layer.id, 'text-color', '#1e293b');
+        glMap.setPaintProperty(layer.id, 'text-halo-color', '#ffffff');
+        glMap.setPaintProperty(layer.id, 'text-halo-width', 1.6);
+        glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
+      } else {
+        glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
       }
     } catch {
       // Si alguna capa no admite la propiedad, continuar con las demás
@@ -120,7 +166,7 @@ export default function VectorBasemapLayer({ bearing = 0, onReadyChange }) {
         fadeDuration: 0,
         preserveDrawingBuffer: false,
         maxTileCacheSize: 60,
-        pixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
+        pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
         renderWorldCopies: false,
         crossSourceCollisions: false,
         refreshExpiredTiles: false,

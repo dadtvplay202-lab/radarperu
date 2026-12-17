@@ -512,9 +512,11 @@ function MapController({
         return;
       }
 
-      // El usuario tomó control manual del mapa durante seguimiento GPS: pausar auto-centrado por 10 s
+      // El usuario tomó control manual del mapa durante seguimiento GPS:
+      // 10 s si está en viaje iniciado, 30 s si no ha iniciado viaje (Web/PC y celular).
+      const pauseMs = inTrip ? USER_PAN_RECENTER_MS : 30000;
       isProgrammaticMoveRef.current = false;
-      userPausedUntilRef.current = Date.now() + USER_PAN_RECENTER_MS;
+      userPausedUntilRef.current = Date.now() + pauseMs;
       clearRecenterTimer();
       recenterTimerRef.current = setTimeout(() => {
         recenterTimerRef.current = null;
@@ -523,7 +525,7 @@ function MapController({
         if (cur.gpsActive && cur.userPosition && (cur.followGps || cur.drivingView || cur.tripActive)) {
           moveToGpsPosition(cur.userPosition, cur.drivingView, cur.tripActive);
         }
-      }, USER_PAN_RECENTER_MS);
+      }, pauseMs);
     };
 
     const container = map.getContainer();
@@ -653,15 +655,19 @@ function MapController({
   }, [routePolyline, followGps, tripActive, map]);
 
   useEffect(() => {
-    if (Date.now() < userPausedUntilRef.current) {
-      return;
-    }
     if (typeof map.setBearing === 'function' && typeof bearing === 'number') {
       const current = typeof map.getBearing === 'function' ? map.getBearing() : 0;
-      if (Math.abs(current - bearing) > 0.5) {
+      const normalizedDiff = Math.abs((((current - bearing) % 360) + 540) % 360 - 180);
+      if (normalizedDiff > 0.5 || (bearing === 0 && Math.abs(current) > 0.5)) {
         map.setBearing(bearing);
         const s = latestStateRef.current;
-        if (s.followGps && s.gpsActive && s.userPosition && (s.drivingView || s.tripActive)) {
+        if (
+          Date.now() >= userPausedUntilRef.current &&
+          s.followGps &&
+          s.gpsActive &&
+          s.userPosition &&
+          (s.drivingView || s.tripActive)
+        ) {
           moveToGpsPosition(s.userPosition, s.drivingView, s.tripActive, bearing);
         }
       }
@@ -843,16 +849,17 @@ function RadarMap({
           tripActive && route?.polyline?.length >= 2
             ? sliceRemainingPolyline(userPosition, route.polyline, 0)
             : null;
-        const displayLat = snap?.snappedPoint ? snap.snappedPoint.lat : userPosition.lat;
-        const displayLng = snap?.snappedPoint ? snap.snappedPoint.lng : userPosition.lng;
+        const useSnap = snap?.snappedPoint && (snap.snapDistanceMeters ?? Infinity) <= 85;
+        const displayLat = useSnap ? snap.snappedPoint.lat : userPosition.lat;
+        const displayLng = useSnap ? snap.snappedPoint.lng : userPosition.lng;
         const rawHeading =
           typeof userPosition.heading === 'number' && !Number.isNaN(userPosition.heading)
             ? userPosition.heading
             : null;
         const carHeading =
-          rawHeading !== null && (userPosition.speedKmh ?? 0) >= 5
+          rawHeading !== null && (userPosition.speedKmh ?? 0) >= 8
             ? rawHeading
-            : snap?.segmentHeading ?? rawHeading ?? 0;
+            : (useSnap ? snap.segmentHeading : null) ?? rawHeading ?? 0;
 
         return (
           <>
@@ -1149,7 +1156,7 @@ function RadarMap({
         const icons = radarIcons[radar.type] || radarIcons.speed_camera;
         return (
           <Marker
-            key={radar.id}
+            key={`radar-${radar.id}-${repositionMode ? 'drag' : 'fix'}`}
             position={position}
             icon={repositionMode ? icons.draggable : (icons[sizeTier] || icons.md)}
             draggable={repositionMode}
