@@ -1135,13 +1135,15 @@ export default function App() {
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
 
         if (radar.type === 'traffic_light' && filterType !== 'traffic_light') {
-          const nearRoute = distanceToPolylineMeters({ lat, lng }, route.polyline) <= 50;
-          if (!nearRoute) return mapZoom >= 16;
-          if (mapZoom >= 15) return true;
-          if (gpsActive && userPosition) {
-            return haversineMeters(userPosition.lat, userPosition.lng, lat, lng) <= 600;
+          if (mapZoom < 15) {
+            if (tripActive && gpsActive && userPosition) {
+              const nearRoute = distanceToPolylineMeters({ lat, lng }, route.polyline) <= 50;
+              return nearRoute && haversineMeters(userPosition.lat, userPosition.lng, lat, lng) <= 600;
+            }
+            return false;
           }
-          return false;
+          const nearRoute = distanceToPolylineMeters({ lat, lng }, route.polyline) <= 50;
+          return nearRoute || mapZoom >= 16;
         }
 
         if (mapZoom >= 14) return true;
@@ -1153,27 +1155,28 @@ export default function App() {
       });
     }
 
-    // 2. Sin ruta pero con GPS activo: mostrar los cercanos al vehículo (<= 2.5 km) o si zoom >= 13
-    //    Los semáforos normales solo aparecen al acercar el mapa (zoom >= 15) o muy cerca del vehículo (<= 600 m).
+    // 2. Sin ruta: ocultar todos los iconos al alejar el mapa (< 12) para mantenerlo limpio;
+    //    semáforos normales solo aparecen al acercar bastante (zoom >= 15).
+    if (mapZoom < 12) return [];
+
     if (gpsActive && userPosition) {
       return baseRadars.filter((radar) => {
         const lat = Number(radar.latitude);
         const lng = Number(radar.longitude);
-        const dist = haversineMeters(userPosition.lat, userPosition.lng, lat, lng);
         if (radar.type === 'traffic_light' && filterType !== 'traffic_light') {
-          return mapZoom >= 15 || dist <= 600;
+          return mapZoom >= 15;
         }
+        const dist = haversineMeters(userPosition.lat, userPosition.lng, lat, lng);
         return mapZoom >= 13 || dist <= 2500;
       });
     }
 
     // 3. Explorando el mapa sin ruta ni GPS: aparecen al ampliar (zoom >= 12; semáforos desde zoom >= 15)
-    if (mapZoom < 12) return [];
     return baseRadars.filter(
       (radar) =>
         radar.type !== 'traffic_light' || filterType === 'traffic_light' || mapZoom >= 15
     );
-  }, [radars, filterType, showSpeedBumps, repositionMode, route, gpsActive, userPosition, mapZoom]);
+  }, [radars, filterType, showSpeedBumps, repositionMode, route, tripActive, gpsActive, userPosition, mapZoom]);
 
   // Mostrar reportes comunitarios con la misma regla de zoom que peajes/cámaras (desaparecen al alejar < 12)
   const visibleTrafficIncidents = useMemo(() => {
@@ -2709,6 +2712,7 @@ export default function App() {
   };
 
   const handleSelectOrigin = (place) => {
+    pendingWebInitialCenterRef.current = false;
     finishPlacePick(place);
     resetDirections();
     setOrigin(place);
@@ -2720,6 +2724,7 @@ export default function App() {
   };
 
   const handleSelectDestination = (place) => {
+    pendingWebInitialCenterRef.current = false;
     finishPlacePick(place);
     resetDirections();
     setDestination(place);
@@ -3520,8 +3525,8 @@ export default function App() {
                 </button>
                 <strong className="waze-menu-title">Menú Radar Perú</strong>
               </div>
-              <span className={`status-pill ${offlineMode ? 'warn' : 'ok'}`}>
-                {offlineMode ? 'Modo local' : 'MySQL OK'}
+              <span className={`status-pill ${!isOnline || offlineMode ? 'warn' : 'ok'}`}>
+                {!isOnline || offlineMode ? 'Desconectado' : 'Conectado'}
               </span>
             </div>
           )}
@@ -3817,8 +3822,14 @@ export default function App() {
                         placeholder="¿Adónde vas?"
                         value={destQuery}
                         onChange={(e) => {
+                          const val = e.target.value;
                           typingRef.current = 'dest';
-                          setDestQuery(e.target.value);
+                          setDestQuery(val);
+                          if (!val.trim()) {
+                            setDestination(null);
+                            setPreviewPlace(null);
+                            resetDirections();
+                          }
                         }}
                         onFocus={() => {
                           setMobileSheetOpen(true);
@@ -3833,6 +3844,9 @@ export default function App() {
                           onClick={() => {
                             setDestQuery('');
                             setDestResults([]);
+                            setDestination(null);
+                            setPreviewPlace(null);
+                            resetDirections();
                           }}
                           aria-label="Limpiar búsqueda"
                         >
@@ -3953,8 +3967,13 @@ export default function App() {
                         placeholder="Punto de salida (o GPS / mapa)..."
                         value={originQuery}
                         onChange={(e) => {
+                          const val = e.target.value;
                           typingRef.current = 'origin';
-                          setOriginQuery(e.target.value);
+                          setOriginQuery(val);
+                          if (!val.trim()) {
+                            setOrigin(null);
+                            resetDirections();
+                          }
                         }}
                         onFocus={() => showRecentPlaces('origin')}
                         autoComplete="off"
@@ -4009,8 +4028,14 @@ export default function App() {
                         placeholder="Punto de llegada en Perú..."
                         value={destQuery}
                         onChange={(e) => {
+                          const val = e.target.value;
                           typingRef.current = 'dest';
-                          setDestQuery(e.target.value);
+                          setDestQuery(val);
+                          if (!val.trim()) {
+                            setDestination(null);
+                            setPreviewPlace(null);
+                            resetDirections();
+                          }
                         }}
                         onFocus={() => showRecentPlaces('dest')}
                         autoComplete="off"

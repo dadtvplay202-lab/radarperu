@@ -4422,3 +4422,29 @@ body,
     -webkit-backdrop-filter: none !important;
   }
 }
+
+/* Capa vectorial MapLibre GL sincronizada detrás de Leaflet (textos siempre horizontales al girar) */
+.vector-basemap-container,
+.vector-basemap-container.maplibregl-map {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  z-index: 0 !important;
+  pointer-events: none !important;
+}
+
+.vector-basemap-container .maplibregl-canvas-container,
+.vector-basemap-container .maplibregl-canvas {
+  width: 100% !important;
+  height: 100% !important;
+  pointer-events: none !important;
+}
+
+.radar-map.vector-active.leaflet-container {
+  background: #e8e5d8;
+}
+
+.leaflet-control-attribution {
+  display: none !important;
+}

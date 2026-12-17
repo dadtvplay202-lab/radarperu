@@ -1,0 +1,250 @@
+import { useEffect, useRef } from 'react';
+import { useMap } from 'react-leaflet';
+import { Map as MapLibreMap, setWorkerUrl } from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+
+const VECTOR_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+let workerConfigured = false;
+
+function ensureWorkerUrl() {
+  if (workerConfigured) return;
+  try {
+    const base = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+    if (base) {
+      setWorkerUrl(new URL('/maplibre-gl-worker.mjs', base).href);
+      workerConfigured = true;
+    }
+  } catch {
+    // Usar ruta por defecto si falla
+  }
+}
+
+function canUseWebGL() {
+  try {
+    const canvas = document.createElement('canvas');
+    return Boolean(
+      window.WebGLRenderingContext &&
+        (canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Capas de etiquetas: aparecen mucho antes (offset de zoom Leaflet 256px vs MapLibre 512px = -1)
+const LABEL_MINZOOM = {
+  poi_r20: 14,
+  poi_r7: 13.5,
+  poi_r1: 13,
+  poi_transit: 12.5,
+  'highway-name-path': 14.5,
+  'highway-name-minor': 13.5,
+  'highway-name-major': 10.5,
+  waterway_line_label: 9,
+};
+
+function tuneLabelLayers(glMap) {
+  const layers = glMap.getStyle()?.layers || [];
+  for (const layer of layers) {
+    if (layer.type !== 'symbol') continue;
+    try {
+      const placement = glMap.getLayoutProperty(layer.id, 'symbol-placement');
+      // Letras siempre derechas, nunca de cabeza al girar el mapa
+      glMap.setLayoutProperty(layer.id, 'text-keep-upright', true);
+      if (placement !== 'line' && placement !== 'line-center') {
+        glMap.setLayoutProperty(layer.id, 'text-rotation-alignment', 'viewport');
+        glMap.setLayoutProperty(layer.id, 'text-pitch-alignment', 'viewport');
+      }
+      if (LABEL_MINZOOM[layer.id] !== undefined) {
+        glMap.setLayerZoomRange(layer.id, LABEL_MINZOOM[layer.id], 24);
+      }
+      if (layer.id.startsWith('poi_')) {
+        // Mostrar nombres de comercios/empresas (ej. Agromar) sin ocultarlos por colisiones leves
+        glMap.setLayoutProperty(layer.id, 'text-optional', true);
+        glMap.setLayoutProperty(layer.id, 'text-padding', 2);
+        // Ocultar los iconos azules fijos de estacionamiento ("P") del mapa base para no duplicar con nuestra capa Parqueos
+        if (layer.id !== 'poi_transit') {
+          const existingFilter = glMap.getFilter(layer.id);
+          const noParking = [
+            'all',
+            ['!=', ['get', 'class'], 'parking'],
+            ['!=', ['get', 'subclass'], 'parking'],
+          ];
+          glMap.setFilter(layer.id, existingFilter ? ['all', existingFilter, noParking] : noParking);
+        }
+      }
+      if (layer.id.startsWith('highway-name')) {
+        glMap.setLayoutProperty(layer.id, 'symbol-spacing', 220);
+      }
+    } catch {
+      // Si alguna capa no admite la propiedad, continuar con las demás
+    }
+  }
+}
+
+export default function VectorBasemapLayer({ bearing = 0, onReadyChange }) {
+  const map = useMap();
+  const glMapRef = useRef(null);
+  const readyRef = useRef(false);
+  const syncRef = useRef(null);
+
+  useEffect(() => {
+    if (!map || !canUseWebGL()) {
+      onReadyChange?.(false);
+      return undefined;
+    }
+
+    const leafletContainer = map.getContainer();
+    const glContainer = document.createElement('div');
+    glContainer.className = 'vector-basemap-container';
+    glContainer.style.cssText =
+      'position:absolute;top:0;left:0;right:0;bottom:0;width:100%;height:100%;z-index:0;pointer-events:none;';
+    leafletContainer.insertBefore(glContainer, leafletContainer.firstChild);
+
+    let glMap = null;
+    try {
+      ensureWorkerUrl();
+      const initCenter = map.getCenter();
+      const initZoom = Math.max(0, (map.getZoom() || 13) - 1);
+      const initBearing = -(typeof map.getBearing === 'function' ? map.getBearing() : bearing || 0);
+
+      glMap = new MapLibreMap({
+        container: glContainer,
+        style: VECTOR_STYLE_URL,
+        center: [initCenter.lng, initCenter.lat],
+        zoom: initZoom,
+        bearing: initBearing,
+        pitch: 0,
+        interactive: false,
+        attributionControl: false,
+        fadeDuration: 0,
+        preserveDrawingBuffer: false,
+        maxTileCacheSize: 60,
+        pixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
+        renderWorldCopies: false,
+        crossSourceCollisions: false,
+        refreshExpiredTiles: false,
+      });
+      glMapRef.current = glMap;
+    } catch {
+      glContainer.remove();
+      onReadyChange?.(false);
+      return undefined;
+    }
+
+    let rafId = 0;
+    let last = { lat: null, lng: null, z: null, b: null };
+
+    const applyCamera = () => {
+      rafId = 0;
+      if (!glMapRef.current) return;
+      const c = map.getCenter();
+      const z = Math.max(0, (map.getZoom() || 13) - 1);
+      const b = -(typeof map.getBearing === 'function' ? map.getBearing() : 0);
+      // Evitar trabajo repetido si nada cambió (clave para que no se cuelgue al girar)
+      if (
+        Math.abs(c.lat - last.lat) < 1e-7 &&
+        Math.abs(c.lng - last.lng) < 1e-7 &&
+        Math.abs(z - last.z) < 1e-3 &&
+        Math.abs(b - last.b) < 0.05
+      ) {
+        return;
+      }
+      last = { lat: c.lat, lng: c.lng, z, b };
+      try {
+        glMapRef.current.jumpTo({ center: [c.lng, c.lat], zoom: z, bearing: b });
+      } catch {
+        // Ignorar si el mapa aún se está inicializando
+      }
+    };
+
+    // Una sola actualización por frame, sin importar cuántos eventos dispare Leaflet
+    const syncCamera = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(applyCamera);
+    };
+    syncRef.current = syncCamera;
+
+    const handleResize = () => {
+      if (!glMapRef.current) return;
+      try {
+        glMapRef.current.resize();
+        syncCamera();
+      } catch {
+        // Ignorar
+      }
+    };
+
+    const markVectorReady = () => {
+      if (readyRef.current || !glMapRef.current) return;
+      try {
+        if (glMapRef.current.isSourceLoaded('openmaptiles')) {
+          readyRef.current = true;
+          glMapRef.current.resize();
+          syncCamera();
+          onReadyChange?.(true);
+        }
+      } catch {
+        // Seguir esperando hasta que carguen los tiles
+      }
+    };
+
+    glMap.on('style.load', () => {
+      tuneLabelLayers(glMap);
+      glMap.resize();
+      syncCamera();
+      markVectorReady();
+    });
+
+    glMap.on('sourcedata', (ev) => {
+      if (ev?.sourceId === 'openmaptiles' && ev?.isSourceLoaded) {
+        markVectorReady();
+      }
+    });
+
+    glMap.on('idle', markVectorReady);
+
+    glMap.on('error', () => {
+      if (!readyRef.current) {
+        onReadyChange?.(false);
+      }
+    });
+
+    if (map.attributionControl) {
+      map.attributionControl.addAttribution(
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+      );
+    }
+
+    map.on('move zoom rotate zoomend moveend', syncCamera);
+    map.on('resize', handleResize);
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
+    resizeObserver?.observe(leafletContainer);
+
+    return () => {
+      resizeObserver?.disconnect();
+      if (rafId) cancelAnimationFrame(rafId);
+      syncRef.current = null;
+      map.off('move zoom rotate zoomend moveend', syncCamera);
+      map.off('resize', handleResize);
+      readyRef.current = false;
+      onReadyChange?.(false);
+      try {
+        glMapRef.current?.remove();
+      } catch {
+        // Ignorar
+      }
+      glMapRef.current = null;
+      glContainer.remove();
+    };
+  }, [map]);
+
+  // Sincronizar de inmediato cuando cambia el bearing controlado por React
+  useEffect(() => {
+    syncRef.current?.();
+  }, [bearing]);
+
+  return null;
+}

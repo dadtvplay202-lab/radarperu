@@ -91,17 +91,45 @@ function cleanStreetToken(raw) {
     .trim();
 }
 
+const PERU_CITIES_RE =
+  /\b(lima|callao|huacho|huaura|barranca|huaral|chancay|arequipa|trujillo|chiclayo|piura|sullana|cusco|cuzco|ica|chincha|pisco|tacna|huancayo|iquitos|pucallpa|tarapoto|cajamarca|chimbote|huaraz|puno|juliaca|ayacucho|abancay|moquegua|ilo|tumbes|huancavelica|huanuco|huánuco|pasco|chachapoyas|moyobamba|puerto maldonado|los olivos|independencia|comas|carabayllo|miraflores|san isidro|surco|la molina|san borja|san miguel|ate|chorrillos|san juan de lurigancho|san martin de porres|san martín de porres|villa el salvador|ventanilla|puente piedra|cayma|yanahuara|cerro colorado|victor larco|el porvenir)\s*$/i;
+
 export function parseIntersectionQuery(query) {
-  const cleaned = String(query || '')
+  let cleaned = String(query || '')
     .trim()
     .replace(/^(esquina(\s+de)?|cruce(\s+de)?|interseccion(\s+de)?|intersección(\s+de)?)\s+/i, '');
+
+  // Extraer ciudad/distrito opcional tras coma o "en ..." (ej. "balta con elias aguirre, chiclayo")
+  let city = '';
+  const commaMatch = cleaned.match(/^(.*?)\s*,\s*([^,]+)$/);
+  if (commaMatch) {
+    cleaned = commaMatch[1].trim();
+    city = commaMatch[2].trim();
+  } else {
+    const enMatch = cleaned.match(/^(.*?)\s+en\s+([a-záéíóúñ\s]{3,})$/i);
+    if (enMatch) {
+      cleaned = enMatch[1].trim();
+      city = enMatch[2].trim();
+    }
+  }
+
   const parts = cleaned.split(/\s+(?:con|y|e|x|esq\.?|&|\/)\s+/i);
   if (parts.length !== 2) return null;
 
   const streetA = cleanStreetToken(parts[0]);
-  const streetB = cleanStreetToken(parts[1]);
+  let streetB = cleanStreetToken(parts[1]);
+
+  // Si no hubo coma, detectar ciudad peruana al final de la segunda calle (ej. "pizarro con espana trujillo")
+  if (!city) {
+    const cityTail = streetB.match(PERU_CITIES_RE);
+    if (cityTail && streetB.length > cityTail[0].length + 2) {
+      city = cityTail[1].trim();
+      streetB = streetB.slice(0, cityTail.index).trim();
+    }
+  }
+
   if (streetA.length < 3 || streetB.length < 3) return null;
-  return { streetA, streetB };
+  return { streetA, streetB, city };
 }
 
 function parseCoordinates(query) {
@@ -120,6 +148,53 @@ function parseCoordinates(query) {
       lng,
     },
   ];
+}
+
+/**
+ * Direcciones peruanas por manzana y lote (ej. "Asoc. de Viv. Miguel Grau Mz F Lt 16").
+ * OpenStreetMap casi nunca tiene cada lote, así que se ubica el asentamiento / asociación
+ * / urbanización y se indica Mz/Lt como referencia.
+ */
+export function expandPeruvianSettlement(text) {
+  return String(text || '')
+    .replace(/\b(aa\.?\s?hh\.?|aahh)\b/gi, 'Asentamiento Humano')
+    .replace(/\b(pp\.?\s?jj\.?|ppjj|pj)\b/gi, 'Pueblo Joven')
+    .replace(/\b(asos?|asoc|asociac|asociación|asociacion)\.?(?=\s|$)/gi, 'Asociación')
+    .replace(/\b(viv|vvda|vivda)\.?(?=\s|$)/gi, 'Vivienda')
+    .replace(/\burb\.?(?=\s|$)/gi, 'Urbanización')
+    .replace(/\bcoop\.?(?=\s|$)/gi, 'Cooperativa')
+    .replace(/\bpsje\.?(?=\s|$)/gi, 'Pasaje')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function parseLotAddress(query) {
+  const raw = String(query || '').trim();
+  const blockMatch = raw.match(/\b(?:mz|mza|mnz|manzana)\.?\s*([a-z]{1,2}\d{0,2}|\d{1,3}[a-z]?)\b/i);
+  const lotMatch = raw.match(/\b(?:lt|lte|lot|lote)\.?\s*(\d{1,4}[a-z]?)\b/i);
+  if (!blockMatch && !lotMatch) return null;
+
+  const base = raw
+    .replace(/\b(?:mz|mza|mnz|manzana)\.?\s*[a-z0-9-]+\b/gi, ' ')
+    .replace(/\b(?:lt|lte|lot|lote)\.?\s*\d{1,4}[a-z]?\b/gi, ' ')
+    .replace(/[,;]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (base.length < 3) return null;
+
+  const settlement = expandPeruvianSettlement(base);
+  const core = settlement
+    .replace(/\b(asentamiento humano|pueblo joven|asociación|vivienda|urbanización|cooperativa|de|del|la|las|los)\b/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (core.length < 3) return null;
+
+  return {
+    settlement,
+    core,
+    block: blockMatch ? blockMatch[1].toUpperCase() : '',
+    lot: lotMatch ? lotMatch[1].toUpperCase() : '',
+  };
 }
 
 export function parseBlockQuery(query) {
@@ -147,6 +222,10 @@ export function parseBlockQuery(query) {
 }
 
 export function describeSearchHint(query) {
+  const lotInfo = parseLotAddress(query);
+  if (lotInfo) {
+    return `No encontré "${lotInfo.settlement}". Prueba con el nombre y distrito (ej. "${lotInfo.core}, Huacho") o toca 📍 y márcalo en el mapa (Mz ${lotInfo.block} Lt ${lotInfo.lot}).`;
+  }
   const cross = parseIntersectionQuery(query);
   if (cross) {
     return `No encontré el cruce de "${cross.streetA}" con "${cross.streetB}". Revisa los nombres o toca 📍 y márcalo en el mapa.`;
@@ -205,8 +284,19 @@ async function overpassRace(query, timeoutMs = 10000) {
   }
 }
 
+function highwayPattern(street) {
+  const norm = normalizeText(street);
+  if (norm.includes('panamericana')) {
+    return `${overpassRegex(street)}|alfredo.mendiola|panamericana`;
+  }
+  if (norm.includes('evitamiento')) {
+    return `${overpassRegex(street)}|evitamiento`;
+  }
+  return overpassRegex(street);
+}
+
 async function searchIntersectionAt(streetA, streetB, center) {
-  const d = 0.2; // ~22 km alrededor
+  const d = 0.22; // ~24 km alrededor
   const bbox = [
     (center.lat - d).toFixed(4),
     (center.lng - d).toFixed(4),
@@ -214,45 +304,58 @@ async function searchIntersectionAt(streetA, streetB, center) {
     (center.lng + d).toFixed(4),
   ].join(',');
 
-  const ra = overpassRegex(streetA);
-  const rb = overpassRegex(streetB);
+  const ra = highwayPattern(streetA);
+  const rb = highwayPattern(streetB);
+  const refA = normalizeText(streetA).includes('panamericana')
+    ? `way["highway"~"${VEHICULAR_HIGHWAYS}"]["ref"~"PE-1[NS]",i];`
+    : '';
+  const refB = normalizeText(streetB).includes('panamericana')
+    ? `way["highway"~"${VEHICULAR_HIGHWAYS}"]["ref"~"PE-1[NS]",i];`
+    : '';
 
-  // Nodos compartidos por ambas vías = cruce real, no importa el tamaño de las avenidas
-  const query = `[out:json][timeout:12][bbox:${bbox}];
-way["highway"~"${VEHICULAR_HIGHWAYS}"]["name"~"${ra}",i]->.a;
-way["highway"~"${VEHICULAR_HIGHWAYS}"]["name"~"${rb}",i]->.b;
+  // Nodos compartidos (cruce a nivel) + vías cercanas <= 140 m (puentes, tréboles, pasos a desnivel)
+  const query = `[out:json][timeout:10][bbox:${bbox}];
+(way["highway"~"${VEHICULAR_HIGHWAYS}"]["name"~"${ra}",i];${refA})->.a;
+(way["highway"~"${VEHICULAR_HIGHWAYS}"]["name"~"${rb}",i];${refB})->.b;
 node(w.a)(w.b)->.x;
-way(bn.x)["name"~"${ra}",i]->.ia;
-way(bn.x)["name"~"${rb}",i]->.ib;
-(.x;.ia;.ib;);
-out body 60;`;
+way.a(around.b:140)->.na;
+way.b(around.a:140)->.nb;
+(.x;.na;.nb;);
+out center 60;`;
 
-  const data = await overpassRace(query);
+  const data = await overpassRace(query, 8000);
   if (!data) return { failed: true, results: [] };
 
   const nodes = (data.elements || []).filter(
     (el) => el.type === 'node' && typeof el.lat === 'number'
   );
-  if (!nodes.length) return { failed: false, results: [] };
+  const ways = (data.elements || []).filter((el) => el.type === 'way' && el.center);
 
-  const ways = (data.elements || []).filter((el) => el.type === 'way' && el.tags?.name);
+  // Si no hay nodo compartido (paso a desnivel / trébol como Panamericana con Universitaria),
+  // usar el centro de las vías que pasan una sobre otra.
+  const points = nodes.length
+    ? nodes.map((n) => ({ id: n.id, lat: n.lat, lng: n.lon }))
+    : ways.map((w) => ({ id: w.id, lat: w.center.lat, lng: w.center.lon }));
+
+  if (!points.length) return { failed: false, results: [] };
+
   const normA = normalizeText(streetA);
   const normB = normalizeText(streetB);
-  const nameA = ways.find((w) => normalizeText(w.tags.name).includes(normA))?.tags.name;
-  const nameB = ways.find((w) => normalizeText(w.tags.name).includes(normB))?.tags.name;
+  const nameA = ways.find((w) => w.tags?.name && normalizeText(w.tags.name).includes(normA))?.tags.name;
+  const nameB = ways.find((w) => w.tags?.name && normalizeText(w.tags.name).includes(normB))?.tags.name;
 
-  // Nodo más cercano al usuario y promedio de los nodos vecinos (avenidas de doble calzada)
-  const sorted = [...nodes].sort(
-    (n1, n2) =>
-      haversineMeters(center.lat, center.lng, n1.lat, n1.lon) -
-      haversineMeters(center.lat, center.lng, n2.lat, n2.lon)
+  // Punto más cercano al usuario y promedio del clúster (avenidas de doble calzada / trébol)
+  const sorted = [...points].sort(
+    (p1, p2) =>
+      haversineMeters(center.lat, center.lng, p1.lat, p1.lng) -
+      haversineMeters(center.lat, center.lng, p2.lat, p2.lng)
   );
   const anchor = sorted[0];
   const cluster = sorted.filter(
-    (n) => haversineMeters(anchor.lat, anchor.lon, n.lat, n.lon) <= 160
+    (p) => haversineMeters(anchor.lat, anchor.lng, p.lat, p.lng) <= 180
   );
-  const lat = cluster.reduce((s, n) => s + n.lat, 0) / cluster.length;
-  const lng = cluster.reduce((s, n) => s + n.lon, 0) / cluster.length;
+  const lat = cluster.reduce((s, p) => s + p.lat, 0) / cluster.length;
+  const lng = cluster.reduce((s, p) => s + p.lng, 0) / cluster.length;
 
   return {
     failed: false,
@@ -303,6 +406,93 @@ async function searchOverpassPoi(query, bias) {
     }));
 }
 
+/**
+ * Cruce geométrico nacional (todo el Perú): busca ambas calles por separado en Photon/Nominatim
+ * y encuentra los pares de ubicaciones más cercanos (<= 1.2 km) para calcular el punto exacto
+ * del cruce, incluso si Overpass está saturado (429) o el cruce está en otra ciudad del Perú.
+ */
+async function searchIntersectionByStreetPair(streetA, streetB, city, bias) {
+  const suffix = city ? ` ${city} Peru` : ' Peru';
+  const qa = `${streetA}${suffix}`;
+  const qb = `${streetB}${suffix}`;
+
+  const [listA, listB] = await Promise.all([
+    collectResults(
+      [
+        searchPhoton(qa, city ? null : bias),
+        searchNominatim(city ? `${streetA}, ${city}` : streetA, city ? null : bias),
+      ],
+      { graceMs: 700, maxMs: 4000 }
+    ),
+    collectResults(
+      [
+        searchPhoton(qb, city ? null : bias),
+        searchNominatim(city ? `${streetB}, ${city}` : streetB, city ? null : bias),
+      ],
+      { graceMs: 700, maxMs: 4000 }
+    ),
+  ]);
+
+  if (!listA.length || !listB.length) return [];
+
+  const tokensA = significantTokens(streetA);
+  const tokensB = significantTokens(streetB);
+  const matchAny = (label, tokens) => {
+    if (!tokens.length) return true;
+    const nl = normalizeText(label);
+    return tokens.some((t) => nl.includes(t));
+  };
+
+  const validA = listA.filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lng) && matchAny(x.label, tokensA));
+  const validB = listB.filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lng) && matchAny(x.label, tokensB));
+  if (!validA.length || !validB.length) return [];
+
+  const pairs = [];
+  for (const a of validA) {
+    for (const b of validB) {
+      const pairDist = haversineMeters(a.lat, a.lng, b.lat, b.lng);
+      if (pairDist > 1200) continue;
+      const lat = (a.lat + b.lat) / 2;
+      const lng = (a.lng + b.lng) / 2;
+      const userDist = bias ? haversineMeters(bias.lat, bias.lng, lat, lng) : null;
+      const locality =
+        a.label
+          .split(',')
+          .slice(-2)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join(', ') || city || 'Perú';
+      const score =
+        (1200 - pairDist) / 400 -
+        (!city && userDist !== null ? Math.min(userDist / 80000, 1.2) : 0);
+      pairs.push({
+        id: `pair-${lat.toFixed(4)}-${lng.toFixed(4)}`,
+        label: `Cruce: ${streetA} con ${streetB}${locality ? `, ${locality}` : ''}`,
+        note: pairDist <= 180 ? 'Intersección exacta' : `Cruce aproximado (~${Math.round(pairDist)} m)`,
+        lat,
+        lng,
+        source: 'cross',
+        distanceKm: userDist !== null ? Number((userDist / 1000).toFixed(1)) : null,
+        score,
+      });
+    }
+  }
+
+  if (!pairs.length) return [];
+
+  const seenCells = new Set();
+  const deduped = [];
+  for (const p of pairs.sort((x, y) => y.score - x.score)) {
+    const cell = `${(p.lat * 200).toFixed(0)}|${(p.lng * 200).toFixed(0)}`;
+    if (seenCells.has(cell)) continue;
+    seenCells.add(cell);
+    const { score, ...rest } = p;
+    deduped.push(rest);
+    if (deduped.length >= 4) break;
+  }
+  return deduped;
+}
+
 /* ------------------------------------------------------------------ */
 /* Proveedores de direcciones y comercios                              */
 /* ------------------------------------------------------------------ */
@@ -351,9 +541,9 @@ async function searchPhoton(query, bias) {
     });
 }
 
-async function searchNominatim(query, bias) {
+async function searchNominatim(query, bias, { bounded = false, span = 0.6 } = {}) {
   const center = bias || LIMA;
-  const d = 0.6;
+  const d = span;
   const params = new URLSearchParams({
     q: query,
     format: 'json',
@@ -361,7 +551,7 @@ async function searchNominatim(query, bias) {
     limit: '6',
     countrycodes: 'pe',
     viewbox: [center.lng - d, center.lat + d, center.lng + d, center.lat - d].join(','),
-    bounded: '0',
+    bounded: bounded ? '1' : '0',
   });
   const res = await fetchWithTimeout(
     `https://nominatim.openstreetmap.org/search?${params.toString()}`,
@@ -495,25 +685,45 @@ export async function searchPlacesPeru(query, bias = null) {
     return items;
   };
 
-  const expanded = expandAbbreviations(trimmed);
+  const expanded = expandPeruvianSettlement(expandAbbreviations(trimmed));
 
-  // 1. Cruce de avenidas
+  // 1. Cruce de avenidas para todo el Perú (en paralelo: Overpass + Photon/TomTom/Nominatim + emparejamiento geométrico)
   const intersection = parseIntersectionQuery(trimmed);
   if (intersection) {
-    try {
-      const cross = await searchIntersection(intersection.streetA, intersection.streetB, bias);
-      if (cross.length) return remember(rankResults(cross, trimmed, bias, { limit: 1 }));
-    } catch {
-      // continuar con la búsqueda general
+    const { streetA, streetB, city } = intersection;
+    const joinedSpace = city ? `${streetA} ${streetB} ${city}` : `${streetA} ${streetB}`;
+    const joinedAmp = city ? `${streetA} & ${streetB}, ${city}` : `${streetA} & ${streetB}`;
+    const searchBias = city ? null : bias;
+
+    const allCross = await collectResults(
+      [
+        searchIntersection(streetA, streetB, bias).catch(() => []),
+        searchPhoton(`${joinedSpace} Peru`, searchBias),
+        searchTomTom(`${joinedAmp}, Peru`, searchBias),
+        searchNominatim(joinedSpace, searchBias),
+        searchTomTom(expanded, searchBias),
+      ],
+      { graceMs: 900, maxMs: 5500 }
+    );
+
+    const exactCross = allCross.filter((item) => item.source === 'cross');
+    if (exactCross.length) {
+      return remember(rankResults(exactCross, trimmed, bias, { limit: 3 }));
     }
 
-    // Respaldo: solo aceptar resultados que mencionen AMBAS calles (evita nombres de personas)
-    const loose = await collectResults([
-      searchTomTom(expanded, bias),
-      searchPhoton(expanded, bias),
-      searchNominatim(expanded, bias),
-    ]);
-    return remember(rankResults(loose, trimmed, bias, { minFraction: 1 }));
+    // Aceptar resultados que mencionen AMBAS vías (ej. "Puente Universitaria, Avenida Panamericana Norte")
+    // Priorizar puentes, cruces, óvalos e intercambios viales sobre locales/universidades
+    const boosted = allCross.map((item) => {
+      const nl = normalizeText(item.label);
+      const isRoadCrossing = /\b(puente|cruce|ovalo|intercambio|trebol|bypass|paso|avenida|av|jiron|calle)\b/.test(nl);
+      return isRoadCrossing ? { ...item, source: 'cross' } : item;
+    });
+    const strict = rankResults(boosted, `${streetA} ${streetB}`, bias, { minFraction: 1, limit: 5 });
+    if (strict.length) return remember(strict);
+
+    // Respaldo nacional infalible: ubicar ambas calles por separado y calcular el punto donde se cruzan
+    const pairHits = await searchIntersectionByStreetPair(streetA, streetB, city, bias);
+    if (pairHits.length) return remember(pairHits);
   }
 
   // 1.5. Búsqueda por cuadra peruana (ej. "carlos izaguirre cuadra 2" -> numeración 200-299)
@@ -580,6 +790,68 @@ export async function searchPlacesPeru(query, bias = null) {
         .slice(0, 6)
         .map(({ score, ...rest }) => rest);
       return remember(top);
+    }
+  }
+
+  // 1.7. Dirección por manzana y lote (asociaciones, urbanizaciones, AA.HH.)
+  const lotInfo = parseLotAddress(trimmed);
+  if (lotInfo) {
+    const { settlement, core, block, lot } = lotInfo;
+    const lotHits = await collectResults(
+      [
+        searchTomTom(settlement, bias),
+        searchPhoton(settlement, bias),
+        searchNominatim(settlement, bias),
+        searchPhoton(core, bias),
+        searchNominatim(core, bias),
+        // Búsqueda acotada a ~60 km alrededor de tu GPS para evitar homónimos de otras ciudades
+        searchNominatim(core, bias, { bounded: true, span: 0.55 }),
+        searchNominatim(settlement, bias, { bounded: true, span: 0.55 }),
+      ],
+      { graceMs: 900, maxMs: 6000 }
+    );
+
+    const coreTokens = significantTokens(core);
+    const kindWords = ['asociacion', 'urbanizacion', 'asentamiento', 'vivienda', 'pueblo', 'cooperativa', 'residencial', 'centro poblado', 'caserio'];
+    const seenLot = new Set();
+    const scoredLots = [];
+    for (const item of lotHits) {
+      if (!Number.isFinite(item.lat) || !Number.isFinite(item.lng)) continue;
+      const coordKey = `${item.lat.toFixed(4)}|${item.lng.toFixed(4)}`;
+      if (seenLot.has(coordKey)) continue;
+      seenLot.add(coordKey);
+
+      const normLabel = normalizeText(item.label);
+      const matched = coreTokens.filter((t) => normLabel.includes(t)).length;
+      const fraction = coreTokens.length ? matched / coreTokens.length : 1;
+      if (fraction < 0.6) continue;
+
+      const isSettlement = kindWords.some((w) => normLabel.includes(w));
+      const distanceM = bias ? haversineMeters(bias.lat, bias.lng, item.lat, item.lng) : null;
+      // Descartar homónimos lejanos (ej. otra ciudad con una calle "Miguel Grau")
+      if (distanceM !== null && distanceM > 70000) continue;
+      const score =
+        fraction * 2 +
+        (isSettlement ? 0.8 : 0) +
+        (SOURCE_BONUS[item.source] || 0) -
+        (distanceM !== null ? Math.min(distanceM / 15000, 2) : 0);
+
+      const refParts = [block ? `Mz ${block}` : '', lot ? `Lt ${lot}` : ''].filter(Boolean).join(' ');
+      scoredLots.push({
+        ...item,
+        note: `${refParts ? `${refParts} · ` : ''}Ubicación aproximada del sector (ajusta con 📍 si hace falta)`,
+        distanceKm: distanceM !== null ? Number((distanceM / 1000).toFixed(1)) : null,
+        score,
+      });
+    }
+
+    if (scoredLots.length) {
+      return remember(
+        scoredLots
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 6)
+          .map(({ score, ...rest }) => rest)
+      );
     }
   }
 

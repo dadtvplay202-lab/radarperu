@@ -22,6 +22,7 @@ import {
 import { getTomTomTrafficConfig } from '../services/trafficTomTom';
 import { resolveTollAssistance } from '../services/tollConcessions';
 import PlacesMapLayers from './PlacesMapLayers';
+import VectorBasemapLayer from './VectorBasemapLayer';
 
 const RADAR_META = {
   speed_camera: { label: 'Cámara fija', color: '#ef4444', badge: '📷' },
@@ -501,10 +502,17 @@ function MapController({
     };
 
     const markUserInteraction = () => {
-      const { gpsActive: active, userPosition: gpsPos } = latestStateRef.current;
+      const { gpsActive: active, userPosition: gpsPos, followGps: following, drivingView: driving, tripActive: inTrip } = latestStateRef.current;
       if (!active || !gpsPos) return;
 
-      // El usuario tomó control manual del mapa: pausar auto-centrado por 10 s
+      // Si el usuario buscó una dirección/calle (followGps === false y no está en viaje),
+      // NO programar auto-centrado: se queda ahí hasta que pulse el botón Centrar GPS.
+      if (!following && !driving && !inTrip) {
+        clearRecenterTimer();
+        return;
+      }
+
+      // El usuario tomó control manual del mapa durante seguimiento GPS: pausar auto-centrado por 10 s
       isProgrammaticMoveRef.current = false;
       userPausedUntilRef.current = Date.now() + USER_PAN_RECENTER_MS;
       clearRecenterTimer();
@@ -512,7 +520,7 @@ function MapController({
         recenterTimerRef.current = null;
         userPausedUntilRef.current = 0;
         const cur = latestStateRef.current;
-        if (cur.gpsActive && cur.userPosition) {
+        if (cur.gpsActive && cur.userPosition && (cur.followGps || cur.drivingView || cur.tripActive)) {
           moveToGpsPosition(cur.userPosition, cur.drivingView, cur.tripActive);
         }
       }, USER_PAN_RECENTER_MS);
@@ -606,6 +614,12 @@ function MapController({
 
   useEffect(() => {
     if (previewPlace) {
+      // Cancelar cualquier temporizador de recentrado GPS al mostrar una dirección/calle buscada
+      if (recenterTimerRef.current) {
+        clearTimeout(recenterTimerRef.current);
+        recenterTimerRef.current = null;
+      }
+      userPausedUntilRef.current = 0;
       isProgrammaticMoveRef.current = true;
       map.setView([previewPlace.lat, previewPlace.lng], Math.max(map.getZoom(), 16));
       setTimeout(() => {
@@ -757,6 +771,7 @@ function RadarMap({
   onNavigateToPlace,
 }) {
   const tomtom = getTomTomTrafficConfig();
+  const [vectorReady, setVectorReady] = useState(false);
 
   return (
     <MapContainer
@@ -764,8 +779,9 @@ function RadarMap({
       zoom={13}
       zoomSnap={0.25}
       zoomDelta={0.5}
-      className="radar-map"
+      className={`radar-map ${vectorReady ? 'vector-active' : ''}`}
       zoomControl={false}
+      attributionControl={false}
       preferCanvas={true}
       rotate={true}
       touchRotate={true}
@@ -773,16 +789,21 @@ function RadarMap({
       rotateControl={false}
       bearing={bearing}
     >
-      {/* Capa base OpenStreetMap optimizada para bajo consumo de RAM/GPU en móviles */}
-      <TileLayer
-        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-        url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-        maxNativeZoom={17}
-        maxZoom={19}
-        keepBuffer={2}
-        updateWhenIdle={true}
-        updateWhenZooming={false}
-      />
+      {/* Capa vectorial OpenStreetMap (MapLibre GL): mantiene todas las letras horizontales y derechas al girar el mapa */}
+      <VectorBasemapLayer bearing={bearing} onReadyChange={setVectorReady} />
+
+      {/* Respaldo raster OpenStreetMap automático si no hay WebGL o mientras carga/modo sin señal */}
+      {!vectorReady && (
+        <TileLayer
+          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          maxNativeZoom={17}
+          maxZoom={19}
+          keepBuffer={2}
+          updateWhenIdle={true}
+          updateWhenZooming={false}
+        />
+      )}
 
       {/* Capa visual de tráfico en vivo TomTom (verde/ámbar/rojo en todas las vías) */}
       {showTrafficLayer && (
