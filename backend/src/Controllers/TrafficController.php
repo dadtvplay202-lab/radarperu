@@ -378,11 +378,15 @@ final class TrafficController
             exit;
         }
 
+        // Estilo relative-delay: muestra SOLO tráfico lento (ámbar/amarillo) y congestión (rojo), sin líneas verdes.
+        $thickness = $z <= 11 ? 3 : ($z === 12 ? 4 : ($z === 13 ? 5 : 6));
+
         $url = sprintf(
-            'https://api.tomtom.com/traffic/map/4/tile/flow/relative0/%d/%d/%d.png?tileSize=256&thickness=8&key=%s',
+            'https://api.tomtom.com/traffic/map/4/tile/flow/relative-delay/%d/%d/%d.png?tileSize=512&thickness=%d&key=%s',
             $z,
             $x,
             $y,
+            $thickness,
             rawurlencode($apiKey)
         );
 
@@ -413,6 +417,7 @@ final class TrafficController
             exit;
         }
 
+        header('Access-Control-Allow-Origin: *');
         header('Content-Type: image/png');
         header('Cache-Control: public, max-age=120');
         echo $png;

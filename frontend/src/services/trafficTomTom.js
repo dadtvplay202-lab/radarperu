@@ -10,7 +10,7 @@ export function getTomTomTrafficConfig() {
   return {
     enabled,
     tileUrl: enabled
-      ? `https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=${encodeURIComponent(apiKey)}`
+      ? `https://api.tomtom.com/traffic/map/4/tile/flow/relative-delay/{z}/{x}/{y}.png?tileSize=512&thickness=6&key=${encodeURIComponent(apiKey)}`
       : null,
   };
 }

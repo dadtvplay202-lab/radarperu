@@ -31,21 +31,69 @@ function canUseWebGL() {
   }
 }
 
-// Capas de etiquetas: aparecen mucho antes (offset de zoom Leaflet 256px vs MapLibre 512px = -1)
+// Capas de etiquetas progresivas: de lejos solo autopistas, avenidas principales y distritos;
+// al hacer zoom aparecen progresivamente jirones, calles y comercios.
 const LABEL_MINZOOM = {
-  poi_r20: 14,
-  poi_r7: 13.5,
-  poi_r1: 13,
-  poi_transit: 12.5,
-  'highway-name-path': 14.5,
-  'highway-name-minor': 13.2,
-  'highway-name-major': 8.5,
-  waterway_line_label: 9,
+  poi_r20: 15.6,
+  poi_r7: 14.8,
+  poi_r1: 14.2,
+  poi_transit: 13.8,
+  'highway-name-path': 15.8,
+  'highway-name-minor': 14.2,
+  'highway-name-major': 11.2,
+  waterway_line_label: 10.5,
 };
 
 function tuneLabelLayers(glMap) {
   const layers = glMap.getStyle()?.layers || [];
   for (const layer of layers) {
+    // Quitar el relieve oscuro 3D de edificios y suavizar las casas para un mapa más limpio
+    if (layer.id === 'building-3d') {
+      try {
+        glMap.setLayoutProperty(layer.id, 'visibility', 'none');
+      } catch {
+        // Ignorar
+      }
+      continue;
+    }
+    if (layer.id === 'building') {
+      try {
+        glMap.setPaintProperty(layer.id, 'fill-color', '#eeede8');
+        glMap.setPaintProperty(layer.id, 'fill-outline-color', '#e4e2da');
+        glMap.setPaintProperty(layer.id, 'fill-opacity', 0.5);
+      } catch {
+        // Ignorar
+      }
+      continue;
+    }
+    // Cambiar pistas amarillas/naranjas del mapa base a gris/azul neutro (estilo Google Maps)
+    // para que jamás se confundan con el color ámbar/rojo del tráfico en vivo.
+    if (layer.type === 'line') {
+      const id = layer.id;
+      try {
+        if (
+          id.includes('motorway_casing') ||
+          id.includes('motorway_link_casing')
+        ) {
+          glMap.setPaintProperty(id, 'line-color', '#7890ad');
+        } else if (
+          id.includes('trunk_primary_casing') ||
+          id.includes('secondary_tertiary_casing') ||
+          id.includes('_link_casing')
+        ) {
+          glMap.setPaintProperty(id, 'line-color', '#b8c4d2');
+        } else if (id.endsWith('_motorway') || id.endsWith('_motorway_link')) {
+          glMap.setPaintProperty(id, 'line-color', id.startsWith('tunnel_') ? '#b4c5d8' : '#96aec9');
+        } else if (id.endsWith('_trunk_primary')) {
+          glMap.setPaintProperty(id, 'line-color', '#dce4ee');
+        } else if (id.endsWith('_secondary_tertiary') || id.endsWith('_link')) {
+          glMap.setPaintProperty(id, 'line-color', '#edf1f6');
+        }
+      } catch {
+        // Ignorar
+      }
+      continue;
+    }
     if (layer.type !== 'symbol') continue;
     try {
       const placement = glMap.getLayoutProperty(layer.id, 'symbol-placement');
@@ -82,30 +130,41 @@ function tuneLabelLayers(glMap) {
           ['get', 'name'],
         ]);
         if (layer.id === 'highway-name-major') {
-          // Incluir autopistas ("motorway") como Panamericana Norte/Sur, Línea Amarilla, Evitamiento y Carretera Central
+          // De lejos solo autopistas y avenidas principales (Panamericana, Vía Expresa, Evitamiento, Brasil, Javier Prado, etc.)
           glMap.setFilter(layer.id, [
             'match',
             ['get', 'class'],
-            ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'],
+            ['motorway', 'trunk', 'primary'],
             true,
             false,
           ]);
-          glMap.setLayoutProperty(layer.id, 'symbol-spacing', 180);
-          glMap.setLayoutProperty(layer.id, 'text-padding', 1);
+          glMap.setLayoutProperty(layer.id, 'symbol-spacing', 240);
+          glMap.setLayoutProperty(layer.id, 'text-padding', 3);
           glMap.setLayoutProperty(layer.id, 'text-size', [
             'interpolate',
             ['linear'],
             ['zoom'],
-            9,
             11,
-            12,
+            11,
+            13,
             12.5,
             15,
             13.5,
           ]);
+        } else if (layer.id === 'highway-name-minor') {
+          // Avenidas secundarias, jirones y calles locales solo aparecen al acercar el zoom
+          glMap.setFilter(layer.id, [
+            'match',
+            ['get', 'class'],
+            ['secondary', 'tertiary', 'minor', 'service', 'track'],
+            true,
+            false,
+          ]);
+          glMap.setLayoutProperty(layer.id, 'symbol-spacing', 240);
+          glMap.setLayoutProperty(layer.id, 'text-padding', 2);
         } else {
-          glMap.setLayoutProperty(layer.id, 'symbol-spacing', 200);
-          glMap.setLayoutProperty(layer.id, 'text-padding', 1);
+          glMap.setLayoutProperty(layer.id, 'symbol-spacing', 240);
+          glMap.setLayoutProperty(layer.id, 'text-padding', 2);
         }
         glMap.setPaintProperty(layer.id, 'text-color', '#0f172a');
         glMap.setPaintProperty(layer.id, 'text-halo-color', '#ffffff');
@@ -114,10 +173,57 @@ function tuneLabelLayers(glMap) {
       } else if (layer.id === 'highway-shield-non-us') {
         // Espaciar los escudos cortos (PE-1N, LA) para que no tapen el nombre completo de la autopista/avenida
         glMap.setLayoutProperty(layer.id, 'symbol-spacing', 380);
-      } else if (layer.id.startsWith('poi_') || layer.id.startsWith('label_')) {
-        glMap.setPaintProperty(layer.id, 'text-color', '#1e293b');
+      } else if (layer.id === 'poi_transit') {
+        glMap.setPaintProperty(layer.id, 'text-color', '#1d4ed8');
         glMap.setPaintProperty(layer.id, 'text-halo-color', '#ffffff');
-        glMap.setPaintProperty(layer.id, 'text-halo-width', 1.6);
+        glMap.setPaintProperty(layer.id, 'text-halo-width', 1.8);
+        glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
+      } else if (layer.id.startsWith('poi_')) {
+        // Colores por categoría estilo Google Maps (parques verde, salud rojo, comida naranja, comercios azul, cultura morado)
+        glMap.setPaintProperty(layer.id, 'text-color', [
+          'match',
+          ['get', 'class'],
+          ['hospital', 'clinic', 'doctors', 'pharmacy', 'dentist', 'veterinary'],
+          '#dc2626',
+          ['restaurant', 'fast_food', 'cafe', 'bar', 'bakery', 'ice_cream', 'pub', 'biergarten'],
+          '#d97706',
+          ['park', 'garden', 'pitch', 'stadium', 'playground', 'cemetery', 'zoo', 'camp_site', 'golf_course', 'swimming_pool', 'leisure', 'theme_park'],
+          '#15803d',
+          ['shop', 'grocery', 'supermarket', 'mall', 'marketplace', 'department_store', 'clothing_store', 'bank', 'atm', 'fuel', 'convenience', 'hardware', 'car'],
+          '#1d4ed8',
+          ['museum', 'monument', 'castle', 'theatre', 'cinema', 'art_gallery', 'library', 'place_of_worship', 'attraction', 'historic', 'tourism', 'gallery'],
+          '#7e22ce',
+          ['school', 'college', 'university', 'kindergarten'],
+          '#475569',
+          '#334155',
+        ]);
+        glMap.setPaintProperty(layer.id, 'text-halo-color', '#ffffff');
+        glMap.setPaintProperty(layer.id, 'text-halo-width', 1.8);
+        glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
+      } else if (layer.id.startsWith('waterway') || layer.id.startsWith('water_name')) {
+        glMap.setPaintProperty(layer.id, 'text-color', '#0369a1');
+        glMap.setPaintProperty(layer.id, 'text-halo-color', '#e0f2fe');
+        glMap.setPaintProperty(layer.id, 'text-halo-width', 1.5);
+        glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
+      } else if (layer.id.startsWith('label_')) {
+        // Distritos, urbanizaciones y ciudades en negrita nítida con halo blanco fuerte
+        glMap.setLayoutProperty(layer.id, 'text-font', ['Noto Sans Bold']);
+        if (layer.id === 'label_other') {
+          glMap.setLayoutProperty(layer.id, 'text-size', [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            10,
+            11.5,
+            12,
+            13,
+            15,
+            14,
+          ]);
+        }
+        glMap.setPaintProperty(layer.id, 'text-color', '#0f172a');
+        glMap.setPaintProperty(layer.id, 'text-halo-color', '#ffffff');
+        glMap.setPaintProperty(layer.id, 'text-halo-width', 2.3);
         glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
       } else {
         glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
@@ -128,11 +234,70 @@ function tuneLabelLayers(glMap) {
   }
 }
 
-export default function VectorBasemapLayer({ bearing = 0, onReadyChange }) {
+function ensureTrafficLayer(glMap, trafficTileUrl, visible) {
+  if (!glMap || !trafficTileUrl) return;
+  try {
+    const layers = glMap.getStyle()?.layers || [];
+    const firstSymbol = layers.find((l) => l.type === 'symbol');
+    if (!glMap.getSource('tomtom-traffic')) {
+      glMap.addSource('tomtom-traffic', {
+        type: 'raster',
+        tiles: [trafficTileUrl],
+        tileSize: 512,
+        minzoom: 6,
+        maxzoom: 19,
+      });
+    }
+    if (!glMap.getLayer('tomtom-traffic-flow')) {
+      glMap.addLayer(
+        {
+          id: 'tomtom-traffic-flow',
+          type: 'raster',
+          source: 'tomtom-traffic',
+          layout: {
+            visibility: visible ? 'visible' : 'none',
+          },
+          paint: {
+            // Solo tráfico lento (ámbar) y congestión (rojo), nítido pero debajo de las letras
+            'raster-opacity': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              9,
+              0.55,
+              12,
+              0.65,
+              14,
+              0.76,
+              16,
+              0.8,
+            ],
+            'raster-saturation': -0.1,
+            'raster-brightness-min': 0.04,
+          },
+        },
+        firstSymbol?.id
+      );
+    } else {
+      glMap.setLayoutProperty('tomtom-traffic-flow', 'visibility', visible ? 'visible' : 'none');
+    }
+  } catch {
+    // Ignorar si el estilo aún no terminó de cargar
+  }
+}
+
+export default function VectorBasemapLayer({
+  bearing = 0,
+  showTrafficLayer = false,
+  trafficTileUrl = '',
+  onReadyChange,
+}) {
   const map = useMap();
   const glMapRef = useRef(null);
   const readyRef = useRef(false);
   const syncRef = useRef(null);
+  const trafficStateRef = useRef({ showTrafficLayer, trafficTileUrl });
+  trafficStateRef.current = { showTrafficLayer, trafficTileUrl };
 
   useEffect(() => {
     if (!map || !canUseWebGL()) {
@@ -252,6 +417,11 @@ export default function VectorBasemapLayer({ bearing = 0, onReadyChange }) {
 
     glMap.on('style.load', () => {
       tuneLabelLayers(glMap);
+      ensureTrafficLayer(
+        glMap,
+        trafficStateRef.current.trafficTileUrl,
+        trafficStateRef.current.showTrafficLayer
+      );
       glMap.resize();
       syncCamera();
       markVectorReady();
@@ -307,6 +477,12 @@ export default function VectorBasemapLayer({ bearing = 0, onReadyChange }) {
   useEffect(() => {
     syncRef.current?.();
   }, [bearing]);
+
+  // Encender o apagar la capa de tráfico sin recargar el mapa
+  useEffect(() => {
+    if (!glMapRef.current) return;
+    ensureTrafficLayer(glMapRef.current, trafficTileUrl, showTrafficLayer);
+  }, [showTrafficLayer, trafficTileUrl]);
 
   return null;
 }

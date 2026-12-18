@@ -792,6 +792,10 @@ function RadarMap({
 }) {
   const tomtom = getTomTomTrafficConfig();
   const [vectorReady, setVectorReady] = useState(false);
+  const trafficTileUrl =
+    tomtom.enabled && tomtom.tileUrl
+      ? tomtom.tileUrl
+      : `${API_BASE}/traffic/tile/{z}/{x}/{y}.png`;
 
   return (
     <MapContainer
@@ -809,8 +813,13 @@ function RadarMap({
       rotateControl={false}
       bearing={bearing}
     >
-      {/* Capa vectorial OpenStreetMap (MapLibre GL): mantiene todas las letras horizontales y derechas al girar el mapa */}
-      <VectorBasemapLayer bearing={bearing} onReadyChange={setVectorReady} />
+      {/* Capa vectorial OpenStreetMap (MapLibre GL): letras siempre horizontales y por encima del tráfico */}
+      <VectorBasemapLayer
+        bearing={bearing}
+        showTrafficLayer={showTrafficLayer}
+        trafficTileUrl={trafficTileUrl}
+        onReadyChange={setVectorReady}
+      />
 
       {/* Respaldo raster OpenStreetMap automático si no hay WebGL o mientras carga/modo sin señal */}
       {!vectorReady && (
@@ -825,15 +834,11 @@ function RadarMap({
         />
       )}
 
-      {/* Capa visual de tráfico en vivo TomTom (verde/ámbar/rojo en todas las vías) */}
-      {showTrafficLayer && (
+      {/* Respaldo de capa visual de tráfico en vivo TomTom solo cuando no está activa la capa vectorial */}
+      {!vectorReady && showTrafficLayer && (
         <TileLayer
-          url={
-            tomtom.enabled && tomtom.tileUrl
-              ? tomtom.tileUrl
-              : `${API_BASE}/traffic/tile/{z}/{x}/{y}.png`
-          }
-          opacity={0.85}
+          url={trafficTileUrl}
+          opacity={0.56}
           maxZoom={19}
           keepBuffer={1}
           updateWhenIdle={true}
