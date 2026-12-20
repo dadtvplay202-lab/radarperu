@@ -3,6 +3,7 @@ import {
   Circle,
   MapContainer,
   Marker,
+  Pane,
   Polyline,
   Popup,
   TileLayer,
@@ -675,10 +676,8 @@ function MapController({
   }, [bearing, map]);
 
   useEffect(() => {
-    let rotateTimer = null;
     let lastReportedBearing = null;
     const commitBearing = () => {
-      rotateTimer = null;
       if (typeof map.getBearing === 'function' && onBearingChange) {
         const next = Math.round(map.getBearing());
         if (next !== lastReportedBearing) {
@@ -687,21 +686,15 @@ function MapController({
         }
       }
     };
-    const handleRotate = () => {
-      if (rotateTimer) return;
-      rotateTimer = setTimeout(commitBearing, 120);
-    };
     const handleZoom = () => {
       if (onZoomChange) {
         onZoomChange(map.getZoom());
       }
     };
-    map.on('rotate', handleRotate);
+    // Solo notificar a React al terminar de girar (VectorBasemapLayer sincroniza el giro directo a 60fps sin re-renderizar App)
     map.on('rotateend', commitBearing);
     map.on('zoomend', handleZoom);
     return () => {
-      if (rotateTimer) clearTimeout(rotateTimer);
-      map.off('rotate', handleRotate);
       map.off('rotateend', commitBearing);
       map.off('zoomend', handleZoom);
     };
@@ -1093,14 +1086,20 @@ function RadarMap({
           });
         })()}
 
-      {/* Ruta activa (encima de las rutas grises, pero debajo de todos los iconos de peajes/cámaras/etc.) */}
+      {/* Ruta activa (encima de las rutas grises, pero debajo del tráfico en ruta y de todos los íconos) */}
       {route?.polyline && (
         <>
           <OrderedPolyline
             order="front"
             orderKey={`outline-${selectedRouteIdx}-${routeAlternatives.length}`}
             positions={route.polyline}
-            pathOptions={{ color: '#1e3a8a', weight: 8.5, opacity: 0.88, lineCap: 'round', lineJoin: 'round' }}
+            pathOptions={{
+              color: '#1e3a8a',
+              weight: 8.5,
+              opacity: showTrafficLayer ? 0.72 : 0.88,
+              lineCap: 'round',
+              lineJoin: 'round',
+            }}
           />
           <OrderedPolyline
             order="front"
@@ -1109,62 +1108,83 @@ function RadarMap({
             pathOptions={{
               color: route.travelMode === 'walking' ? '#0ea5e9' : '#3b82f6',
               weight: 5.5,
-              opacity: 0.96,
+              opacity: showTrafficLayer ? 0.78 : 0.96,
               lineCap: 'round',
               lineJoin: 'round',
               dashArray: route.travelMode === 'walking' ? '4 8' : undefined,
             }}
           />
-          {(route.trafficSections || []).map((sec, idx) => {
-            if (sec.level === 'light') return null;
-            const segPoints = route.polyline.slice(sec.start, sec.end + 1);
-            if (segPoints.length < 2) return null;
-            const isHeavy = sec.level === 'heavy';
-            const segColor = isHeavy ? '#ef4444' : '#f59e0b';
-            const segMeters = computePolylineLengthMeters(segPoints);
-            const delaySec = Number(sec.delaySeconds || 0);
-            const delayText =
-              delaySec >= 60
-                ? `+${Math.round(delaySec / 60)} min de retraso aprox.`
-                : delaySec > 0
-                  ? `+${delaySec} s de retraso aprox.`
-                  : isHeavy
-                    ? 'Velocidad muy reducida en este tramo'
-                    : 'Tránsito lento en este tramo';
-            const catLabels = {
-              JAM: 'Congestión vehicular',
-              ROAD_WORK: 'Obras en la vía',
-              ROAD_CLOSURE: 'Cierre de vía',
-              ACCIDENT: 'Accidente reportado',
-              LANE_CLOSURE: 'Carril cerrado',
-              DANGEROUS_CONDITIONS: 'Condiciones peligrosas',
-              WEATHER: 'Clima adverso',
-            };
-            const causeLabel = catLabels[sec.category] || 'Congestión vehicular';
-            return (
-              <OrderedPolyline
-                key={`traffic-sec-${idx}-${sec.start}`}
-                order="front"
-                orderKey={`sec-${selectedRouteIdx}-${routeAlternatives.length}-${idx}`}
-                positions={segPoints}
-                pathOptions={{ color: segColor, weight: 7.5, opacity: 1 }}
-              >
-                <Popup>
-                  <div className="radar-popup">
-                    <span className="popup-tag" style={{ background: segColor }}>
-                      {isHeavy ? '🔴 Tráfico intenso' : '🟠 Tráfico moderado'}
-                    </span>
-                    <h4>{causeLabel}</h4>
-                    <p className="popup-desc">
-                      Tramo afectado: <strong>{formatDistance(segMeters)}</strong>
-                      <br />
-                      {delayText}
-                    </p>
-                  </div>
-                </Popup>
-              </OrderedPolyline>
-            );
-          })}
+          {/* Pane dedicado (zIndex 430) estrictamente ENCIMA de la ruta azul (overlayPane 400) para que el tráfico ámbar/rojo jamás quede tapado */}
+          <Pane name="routeTrafficPane" style={{ zIndex: 430 }}>
+            {(route.trafficSections || []).map((sec, idx) => {
+              if (sec.level === 'light') return null;
+              const segPoints = route.polyline.slice(sec.start, sec.end + 1);
+              if (segPoints.length < 2) return null;
+              const isHeavy = sec.level === 'heavy';
+              const segColor = isHeavy ? '#ef4444' : '#f59e0b';
+              const outlineColor = isHeavy ? '#7f1d1d' : '#92400e';
+              const segMeters = computePolylineLengthMeters(segPoints);
+              const delaySec = Number(sec.delaySeconds || 0);
+              const delayText =
+                delaySec >= 60
+                  ? `+${Math.round(delaySec / 60)} min de retraso aprox.`
+                  : delaySec > 0
+                    ? `+${delaySec} s de retraso aprox.`
+                    : isHeavy
+                      ? 'Velocidad muy reducida en este tramo'
+                      : 'Tránsito lento en este tramo';
+              const catLabels = {
+                JAM: 'Congestión vehicular',
+                ROAD_WORK: 'Obras en la vía',
+                ROAD_CLOSURE: 'Cierre de vía',
+                ACCIDENT: 'Accidente reportado',
+                LANE_CLOSURE: 'Carril cerrado',
+                DANGEROUS_CONDITIONS: 'Condiciones peligrosas',
+                WEATHER: 'Clima adverso',
+              };
+              const causeLabel = catLabels[sec.category] || 'Congestión vehicular';
+              return (
+                <Fragment key={`traffic-sec-${idx}-${sec.start}`}>
+                  <Polyline
+                    pane="routeTrafficPane"
+                    positions={segPoints}
+                    pathOptions={{
+                      color: outlineColor,
+                      weight: 9.5,
+                      opacity: 0.95,
+                      lineCap: 'round',
+                      lineJoin: 'round',
+                    }}
+                  />
+                  <Polyline
+                    pane="routeTrafficPane"
+                    positions={segPoints}
+                    pathOptions={{
+                      color: segColor,
+                      weight: 6.5,
+                      opacity: 1,
+                      lineCap: 'round',
+                      lineJoin: 'round',
+                    }}
+                  >
+                    <Popup>
+                      <div className="radar-popup">
+                        <span className="popup-tag" style={{ background: segColor }}>
+                          {isHeavy ? '🔴 Tráfico intenso' : '🟠 Tráfico moderado'}
+                        </span>
+                        <h4>{causeLabel}</h4>
+                        <p className="popup-desc">
+                          Tramo afectado: <strong>{formatDistance(segMeters)}</strong>
+                          <br />
+                          {delayText}
+                        </p>
+                      </div>
+                    </Popup>
+                  </Polyline>
+                </Fragment>
+              );
+            })}
+          </Pane>
         </>
       )}
 

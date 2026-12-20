@@ -330,11 +330,11 @@ export default function VectorBasemapLayer({
         attributionControl: false,
         fadeDuration: 0,
         preserveDrawingBuffer: false,
-        maxTileCacheSize: 50,
+        maxTileCacheSize: 35,
         pixelRatio:
           typeof window !== 'undefined' &&
           (window.Capacitor?.isNativePlatform?.() || window.innerWidth <= 820)
-            ? Math.min(window.devicePixelRatio || 1, 1.5)
+            ? Math.min(window.devicePixelRatio || 1, 1.25)
             : Math.min(window.devicePixelRatio || 1, 2),
         renderWorldCopies: false,
         crossSourceCollisions: false,
@@ -352,16 +352,17 @@ export default function VectorBasemapLayer({
 
     const applyCamera = () => {
       rafId = 0;
-      if (!glMapRef.current) return;
+      if (!glMapRef.current || (typeof document !== 'undefined' && document.hidden)) return;
       const c = map.getCenter();
       const z = Math.max(0, (map.getZoom() || 13) - 1);
       const b = -(typeof map.getBearing === 'function' ? map.getBearing() : 0);
       // Evitar trabajo repetido si nada cambió (clave para que no se cuelgue al girar)
       if (
+        last.lat !== null &&
         Math.abs(c.lat - last.lat) < 1e-7 &&
         Math.abs(c.lng - last.lng) < 1e-7 &&
         Math.abs(z - last.z) < 1e-3 &&
-        Math.abs(b - last.b) < 0.05
+        Math.abs(b - last.b) < 0.15
       ) {
         return;
       }
@@ -372,6 +373,46 @@ export default function VectorBasemapLayer({
         // Ignorar si el mapa aún se está inicializando
       }
     };
+
+    // Recuperación automática si Android WebView libera el contexto WebGL tras varias horas de uso
+    const canvas = glMap.getCanvas?.();
+    let contextLostTimer = null;
+    const onContextLost = (ev) => {
+      ev.preventDefault();
+      if (contextLostTimer) clearTimeout(contextLostTimer);
+      contextLostTimer = setTimeout(() => {
+        readyRef.current = false;
+        onReadyChange?.(false);
+      }, 1500);
+    };
+    const onContextRestored = () => {
+      if (contextLostTimer) {
+        clearTimeout(contextLostTimer);
+        contextLostTimer = null;
+      }
+      try {
+        glMapRef.current?.resize();
+        syncCamera();
+        readyRef.current = true;
+        onReadyChange?.(true);
+      } catch {
+        // Ignorar
+      }
+    };
+    canvas?.addEventListener('webglcontextlost', onContextLost, false);
+    canvas?.addEventListener('webglcontextrestored', onContextRestored, false);
+
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden && glMapRef.current) {
+        try {
+          glMapRef.current.resize();
+          syncCamera();
+        } catch {
+          // Ignorar
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     // Una sola actualización por frame, sin importar cuántos eventos dispare Leaflet
     const syncCamera = () => {
@@ -455,6 +496,10 @@ export default function VectorBasemapLayer({
     resizeObserver?.observe(leafletContainer);
 
     return () => {
+      if (contextLostTimer) clearTimeout(contextLostTimer);
+      canvas?.removeEventListener('webglcontextlost', onContextLost, false);
+      canvas?.removeEventListener('webglcontextrestored', onContextRestored, false);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeObserver?.disconnect();
       if (rafId) cancelAnimationFrame(rafId);

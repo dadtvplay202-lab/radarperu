@@ -1645,19 +1645,27 @@ export default function App() {
     };
   }, [gpsActive]);
 
-  // Orientar el mapa automáticamente según el rumbo del GPS con umbral anti-saltos
+  const lastAutoRotateAtRef = useRef(0);
+
+  // Orientar el mapa automáticamente según el rumbo del GPS con umbral anti-saltos y cooldown
   useEffect(() => {
     if (
       autoRotateGps &&
       gpsActive &&
       typeof userPosition?.heading === 'number' &&
       !Number.isNaN(userPosition.heading) &&
-      (userPosition.speedKmh ?? 0) >= 5
+      (userPosition.speedKmh ?? 0) >= 6
     ) {
+      const now = Date.now();
+      if (now - lastAutoRotateAtRef.current < 1200) return;
       const nextBearing = Math.round(-userPosition.heading);
-      setBearing((prev) =>
-        angleDifferenceDeg(-prev, userPosition.heading) >= 6 ? nextBearing : prev
-      );
+      setBearing((prev) => {
+        if (angleDifferenceDeg(-prev, userPosition.heading) >= 10) {
+          lastAutoRotateAtRef.current = now;
+          return nextBearing;
+        }
+        return prev;
+      });
     }
   }, [autoRotateGps, gpsActive, userPosition]);
 
@@ -2221,6 +2229,10 @@ export default function App() {
 
     if (moved >= 40) {
       pts.push([userPosition.lat, userPosition.lng]);
+      // Evitar crecimiento ilimitado de memoria en viajes largos (4+ horas)
+      if (pts.length > 1500) {
+        trace.points = pts.filter((_, i) => i % 2 === 0 || i === pts.length - 1);
+      }
     }
 
     const distToDest = haversineMeters(
