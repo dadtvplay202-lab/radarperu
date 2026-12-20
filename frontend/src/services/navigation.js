@@ -352,12 +352,17 @@ export async function fetchDrivingRoute(origin, destination, options = {}) {
       };
     });
 
-    // Si hay rutas sin bloqueos comunitarios, priorizarlas
-    const clearRoutes = enriched.filter((r) => r.hitsCount === 0);
-    const baseList = (clearRoutes.length ? clearRoutes : enriched)
-      .sort((a, b) => a.durationMin - b.durationMin);
+    // Ordenar: priorizar rutas sin bloqueos que no hagan un rodeo extremo (>35% más largo),
+    // pero SIEMPRE conservar hasta las 3 rutas de TomTom para que el conductor pueda elegir.
+    const minDur = Math.min(...enriched.map((r) => r.durationMin || Infinity));
+    const baseList = [...enriched].sort((a, b) => {
+      const aGoodClear = a.hitsCount === 0 && a.durationMin <= minDur * 1.35;
+      const bGoodClear = b.hitsCount === 0 && b.durationMin <= minDur * 1.35;
+      if (aGoodClear !== bGoodClear) return aGoodClear ? -1 : 1;
+      return a.durationMin - b.durationMin;
+    });
 
-    if (baseList.length && baseList[0].hitsCount === 0) {
+    if (baseList.length) {
       const combined = preferredLearnedRoute
         ? [...baseList.slice(0, 2), preferredLearnedRoute]
         : baseList.slice(0, 3);
