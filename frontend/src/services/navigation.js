@@ -157,19 +157,21 @@ async function fetchTomTomLiveRoutes(origin, destination, travelMode) {
     destLng: String(destination.lng),
     mode: travelMode,
   });
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7000);
+  // Usar Promise.race con 14 s (evita cortes en rutas interprovinciales largas en 4G y fallos de AbortSignal en CapacitorHttp)
+  let timer = null;
   try {
-    const res = await fetch(`${apiBase}/routes/calculate?${params.toString()}`, {
-      signal: controller.signal,
+    const fetchPromise = fetch(`${apiBase}/routes/calculate?${params.toString()}`);
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('timeout')), 14000);
     });
-    if (!res.ok) return [];
+    const res = await Promise.race([fetchPromise, timeoutPromise]);
+    if (!res || !res.ok) return [];
     const json = await res.json();
     return json?.ok && Array.isArray(json.routes) ? json.routes : [];
   } catch {
     return [];
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
   }
 }
 
