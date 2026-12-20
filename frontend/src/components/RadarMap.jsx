@@ -786,6 +786,8 @@ function RadarMap({
 }) {
   const tomtom = getTomTomTrafficConfig();
   const [vectorReady, setVectorReady] = useState(false);
+  const onSelectRouteRef = useRef(onSelectRoute);
+  onSelectRouteRef.current = onSelectRoute;
   const [sampledTraffic, setSampledTraffic] = useState(null);
   const trafficSampleRef = useRef({ key: '', at: 0, timer: null, busy: false });
   const routePolylineForTraffic = route?.polyline;
@@ -1066,78 +1068,80 @@ function RadarMap({
       })}
 
       {/* Etiquetas flotantes clicables con tiempo y km de cada ruta (siempre encima de los íconos y separadas entre sí) */}
-      {!tripActive &&
-        routeAlternatives.length > 0 &&
-        (() => {
-          const placedPositions = [];
-          const candidateRatios = [0.5, 0.32, 0.68, 0.22, 0.78, 0.42, 0.58];
+      <Pane name="routeBadgesPane" style={{ zIndex: 680, pointerEvents: 'none' }}>
+        {!tripActive &&
+          routeAlternatives.length > 0 &&
+          (() => {
+            const placedPositions = [];
+            const candidateRatios = [0.5, 0.32, 0.68, 0.22, 0.78, 0.42, 0.58];
 
-          return routeAlternatives.map((alt, idx) => {
-            const pts = alt?.polyline;
-            if (!pts || pts.length < 2) return null;
+            return routeAlternatives.map((alt, idx) => {
+              const pts = alt?.polyline;
+              if (!pts || pts.length < 2) return null;
 
-            let bestPos = pts[Math.floor(pts.length * 0.5)];
-            if (placedPositions.length > 0) {
-              let bestScore = -1;
-              for (const ratio of candidateRatios) {
-                const i = Math.min(pts.length - 1, Math.max(0, Math.floor(pts.length * ratio)));
-                const cand = pts[i];
-                let minDistSq = Infinity;
-                for (const prev of placedPositions) {
-                  const dLat = cand[0] - prev[0];
-                  const dLng = cand[1] - prev[1];
-                  const dSq = dLat * dLat + dLng * dLng;
-                  if (dSq < minDistSq) minDistSq = dSq;
-                }
-                if (minDistSq > bestScore) {
-                  bestScore = minDistSq;
-                  bestPos = cand;
+              let bestPos = pts[Math.floor(pts.length * 0.5)];
+              if (placedPositions.length > 0) {
+                let bestScore = -1;
+                for (const ratio of candidateRatios) {
+                  const i = Math.min(pts.length - 1, Math.max(0, Math.floor(pts.length * ratio)));
+                  const cand = pts[i];
+                  let minDistSq = Infinity;
+                  for (const prev of placedPositions) {
+                    const dLat = cand[0] - prev[0];
+                    const dLng = cand[1] - prev[1];
+                    const dSq = dLat * dLat + dLng * dLng;
+                    if (dSq < minDistSq) minDistSq = dSq;
+                  }
+                  if (minDistSq > bestScore) {
+                    bestScore = minDistSq;
+                    bestPos = cand;
+                  }
                 }
               }
-            }
-            placedPositions.push(bestPos);
+              placedPositions.push(bestPos);
 
-            const isSelected = idx === selectedRouteIdx;
-            const modeEmoji =
-              alt.travelMode === 'bus' ? '🚌' : alt.travelMode === 'walking' ? '🚶' : '🚗';
-            const placeLeft = idx % 2 === 1;
-            const badgeIcon = L.divIcon({
-              className: 'custom-route-badge',
-              html: `<button type="button" class="route-time-pill ${isSelected ? 'selected' : ''}"><strong>${modeEmoji} ${formatDuration(alt.durationMin)}</strong><span>${alt.distanceKm} km</span></button>`,
-              iconSize: [72, 26],
-              iconAnchor: placeLeft ? [82, 13] : [-10, 13],
+              const isSelected = idx === selectedRouteIdx;
+              const modeEmoji =
+                alt.travelMode === 'bus' ? '🚌' : alt.travelMode === 'walking' ? '🚶' : '🚗';
+              const placeLeft = idx % 2 === 1;
+              const badgeIcon = L.divIcon({
+                className: 'custom-route-badge',
+                html: `<button type="button" class="route-time-pill ${isSelected ? 'selected' : ''}"><strong>${modeEmoji} ${formatDuration(alt.durationMin)}</strong><span>${alt.distanceKm} km</span></button>`,
+                iconSize: [72, 26],
+                iconAnchor: placeLeft ? [82, 13] : [-10, 13],
+              });
+              return (
+                <Marker
+                  key={`route-badge-${idx}-${isSelected ? 'sel' : 'alt'}-${alt.durationMin}-${alt.distanceKm}`}
+                  position={bestPos}
+                  icon={badgeIcon}
+                  pane="routeBadgesPane"
+                  interactive={true}
+                  bubblingMouseEvents={false}
+                  zIndexOffset={isSelected ? 1900 : 1700}
+                  eventHandlers={{
+                    add: (e) => {
+                      const el = e.target.getElement?.();
+                      if (el) {
+                        L.DomEvent.disableClickPropagation(el);
+                        el.style.pointerEvents = 'auto';
+                        el.onclick = (ev) => {
+                          ev.preventDefault();
+                          ev.stopPropagation();
+                          onSelectRouteRef.current?.(idx);
+                        };
+                      }
+                    },
+                    click: (e) => {
+                      L.DomEvent.stopPropagation(e);
+                      onSelectRouteRef.current?.(idx);
+                    },
+                  }}
+                />
+              );
             });
-            return (
-              <Marker
-                key={`route-badge-${idx}-${isSelected ? 'sel' : 'alt'}-${alt.durationMin}`}
-                position={bestPos}
-                icon={badgeIcon}
-                pane="popupPane"
-                interactive={true}
-                bubblingMouseEvents={false}
-                zIndexOffset={isSelected ? 1900 : 1700}
-                eventHandlers={{
-                  add: (e) => {
-                    const el = e.target.getElement?.();
-                    if (el) {
-                      L.DomEvent.disableClickPropagation(el);
-                      el.style.pointerEvents = 'auto';
-                      el.onclick = (ev) => {
-                        ev.preventDefault();
-                        ev.stopPropagation();
-                        onSelectRoute?.(idx);
-                      };
-                    }
-                  },
-                  click: (e) => {
-                    L.DomEvent.stopPropagation(e);
-                    onSelectRoute?.(idx);
-                  },
-                }}
-              />
-            );
-          });
-        })()}
+          })()}
+      </Pane>
 
       {/* Ruta activa (encima de las rutas grises, pero debajo del tráfico en ruta y de todos los íconos) */}
       {route?.polyline && (
@@ -1168,7 +1172,7 @@ function RadarMap({
             }}
           />
           {/* Pane dedicado (zIndex 430) estrictamente ENCIMA de la ruta azul (overlayPane 400) para que el tráfico ámbar/rojo jamás quede tapado */}
-          <Pane name="routeTrafficPane" style={{ zIndex: 430 }}>
+          <Pane name="routeTrafficPane" style={{ zIndex: 430, pointerEvents: 'none' }}>
             {sampledTraffic !== null &&
               sampledTraffic.map((sec, idx) => {
                 const isHeavy = sec.level === 'heavy';
