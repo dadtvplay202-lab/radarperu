@@ -245,9 +245,8 @@ function ensureTrafficLayer(glMap, trafficTileUrl, visible) {
         tiles: [trafficTileUrl],
         tileSize: 512,
         minzoom: 6,
-        // Máximo zoom nativo 15 (512px = nitidez de zoom 16): al acercar a 16-19 reutiliza
-        // instantáneamente los tiles ya cargados sin saturar TomTom/PHP ni desaparecer tramos.
-        maxzoom: 15,
+        // Zoom nativo hasta 17 (512px) para que al acercar siga delgado y nítido como Google Maps sin estirarse
+        maxzoom: 17,
       });
     }
     if (!glMap.getLayer('tomtom-traffic-flow')) {

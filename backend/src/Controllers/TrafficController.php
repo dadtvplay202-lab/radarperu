@@ -378,8 +378,8 @@ final class TrafficController
             exit;
         }
 
-        // Estilo relative-delay: muestra SOLO tráfico lento (ámbar/amarillo) y congestión (rojo), sin líneas verdes.
-        $thickness = $z <= 11 ? 3 : ($z === 12 ? 4 : ($z === 13 ? 5 : ($z === 14 ? 7 : 8)));
+        // Estilo relative-delay: líneas delgadas y nítidas estilo Google Maps según nivel de zoom
+        $thickness = $z <= 12 ? 2 : ($z <= 14 ? 3 : ($z <= 16 ? 4 : 5));
 
         $url = sprintf(
             'https://api.tomtom.com/traffic/map/4/tile/flow/relative-delay/%d/%d/%d.png?tileSize=512&thickness=%d&key=%s',

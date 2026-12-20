@@ -1149,7 +1149,7 @@ function RadarMap({
             positions={route.polyline}
             pathOptions={{
               color: '#1e3a8a',
-              weight: 8.5,
+              weight: 7.5,
               opacity: showTrafficLayer ? 0.72 : 0.88,
               lineCap: 'round',
               lineJoin: 'round',
@@ -1161,7 +1161,7 @@ function RadarMap({
             positions={route.polyline}
             pathOptions={{
               color: route.travelMode === 'walking' ? '#0ea5e9' : '#3b82f6',
-              weight: 5.5,
+              weight: 4.8,
               opacity: showTrafficLayer ? 0.78 : 0.96,
               lineCap: 'round',
               lineJoin: 'round',
@@ -1184,8 +1184,8 @@ function RadarMap({
                     positions={sec.points}
                     pathOptions={{
                       color: outlineColor,
-                      weight: 9.5,
-                      opacity: 0.95,
+                      weight: 8,
+                      opacity: 0.92,
                       lineCap: 'round',
                       lineJoin: 'round',
                     }}
@@ -1196,7 +1196,7 @@ function RadarMap({
                     positions={sec.points}
                     pathOptions={{
                       color: segColor,
-                      weight: 6.5,
+                      weight: 5.2,
                       opacity: 1,
                       lineCap: 'round',
                       lineJoin: 'round',
@@ -1253,8 +1253,8 @@ function RadarMap({
                   positions={segPoints}
                   pathOptions={{
                     color: outlineColor,
-                    weight: 9.5,
-                    opacity: 0.95,
+                    weight: 8,
+                    opacity: 0.92,
                     lineCap: 'round',
                     lineJoin: 'round',
                   }}
@@ -1265,7 +1265,7 @@ function RadarMap({
                   positions={segPoints}
                   pathOptions={{
                     color: segColor,
-                    weight: 6.5,
+                    weight: 5.2,
                     opacity: 1,
                     lineCap: 'round',
                     lineJoin: 'round',
