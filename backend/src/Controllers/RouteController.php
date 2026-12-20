@@ -130,10 +130,69 @@ final class RouteController
             default => 'car',
         };
 
+        // Consultar calles cerradas reportadas por la comunidad en MySQL para enviarlas como avoidAreas a TomTom
+        $avoidRectangles = [];
+        if ($ttMode !== 'pedestrian') {
+            try {
+                $minLat = min((float) $oLat, (float) $dLat) - 0.05;
+                $maxLat = max((float) $oLat, (float) $dLat) + 0.05;
+                $minLng = min((float) $oLng, (float) $dLng) - 0.05;
+                $maxLng = max((float) $oLng, (float) $dLng) + 0.05;
+
+                $cStmt = $this->db->prepare(
+                    'SELECT latitude, longitude
+                     FROM traffic_reports
+                     WHERE category = "road_closed"
+                       AND (expires_at IS NULL OR expires_at > NOW())
+                       AND latitude BETWEEN :minLat AND :maxLat
+                       AND longitude BETWEEN :minLng AND :maxLng
+                     LIMIT 40'
+                );
+                $cStmt->execute([
+                    ':minLat' => $minLat,
+                    ':maxLat' => $maxLat,
+                    ':minLng' => $minLng,
+                    ':maxLng' => $maxLng,
+                ]);
+                $closedRows = $cStmt->fetchAll();
+
+                $candidates = [];
+                foreach ($closedRows as $row) {
+                    $cLat = (float) $row['latitude'];
+                    $cLng = (float) $row['longitude'];
+                    // No bloquear si el cierre está pegado (< 22 m) al punto exacto de origen o destino
+                    $dOrigin = hypot(($cLat - (float) $oLat) * 111320, ($cLng - (float) $oLng) * 108000);
+                    $dDest = hypot(($cLat - (float) $dLat) * 111320, ($cLng - (float) $dLng) * 108000);
+                    if ($dOrigin < 22 || $dDest < 22) {
+                        continue;
+                    }
+                    $candidates[] = ['lat' => $cLat, 'lng' => $cLng, 'd' => min($dOrigin, $dDest)];
+                }
+                usort($candidates, static fn(array $a, array $b): int => $a['d'] <=> $b['d']);
+
+                $delta = 0.00011; // ~24 m x 24 m alrededor de la calle cerrada / pared / reja
+                foreach (array_slice($candidates, 0, 10) as $c) {
+                    $avoidRectangles[] = [
+                        'southWestCorner' => [
+                            'latitude' => round($c['lat'] - $delta, 6),
+                            'longitude' => round($c['lng'] - $delta, 6),
+                        ],
+                        'northEastCorner' => [
+                            'latitude' => round($c['lat'] + $delta, 6),
+                            'longitude' => round($c['lng'] + $delta, 6),
+                        ],
+                    ];
+                }
+            } catch (\Throwable $e) {
+                $avoidRectangles = [];
+            }
+        }
+
         $cacheKey = md5(
-            'v2:' .
+            'v3:' .
             round((float) $oLat, 4) . ',' . round((float) $oLng, 4) . ':' .
-            round((float) $dLat, 4) . ',' . round((float) $dLng, 4) . ':' . $ttMode
+            round((float) $dLat, 4) . ',' . round((float) $dLng, 4) . ':' .
+            $ttMode . ':' . json_encode($avoidRectangles)
         );
         $cacheFile = sys_get_temp_dir() . "/radarperu_route_{$cacheKey}.json";
         if (is_file($cacheFile) && (time() - (int) filemtime($cacheFile)) < 90) {
@@ -155,26 +214,44 @@ final class RouteController
             'key' => $apiKey,
         ]);
 
+        $callTomTom = static function (string $targetUrl, ?string $postJson = null): ?string {
+            if (function_exists('curl_init')) {
+                $ch = curl_init($targetUrl);
+                $opts = [
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_TIMEOUT => 9,
+                    CURLOPT_SSL_VERIFYPEER => true,
+                ];
+                if ($postJson !== null) {
+                    $opts[CURLOPT_POST] = true;
+                    $opts[CURLOPT_POSTFIELDS] = $postJson;
+                    $opts[CURLOPT_HTTPHEADER] = ['Content-Type: application/json'];
+                }
+                curl_setopt_array($ch, $opts);
+                $res = curl_exec($ch);
+                $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                curl_close($ch);
+                return ($res !== false && $code >= 200 && $code < 300) ? $res : null;
+            }
+            $httpOpts = ['timeout' => 9];
+            if ($postJson !== null) {
+                $httpOpts['method'] = 'POST';
+                $httpOpts['header'] = "Content-Type: application/json\r\n";
+                $httpOpts['content'] = $postJson;
+            }
+            $ctx = stream_context_create(['http' => $httpOpts]);
+            $res = @file_get_contents($targetUrl, false, $ctx);
+            return $res !== false ? $res : null;
+        };
+
         $raw = null;
-        if (function_exists('curl_init')) {
-            $ch = curl_init($url);
-            curl_setopt_array($ch, [
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_TIMEOUT => 8,
-                CURLOPT_SSL_VERIFYPEER => true,
-            ]);
-            $res = curl_exec($ch);
-            $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            curl_close($ch);
-            if ($res !== false && $code >= 200 && $code < 300) {
-                $raw = $res;
-            }
-        } else {
-            $ctx = stream_context_create(['http' => ['timeout' => 8]]);
-            $res = @file_get_contents($url, false, $ctx);
-            if ($res !== false) {
-                $raw = $res;
-            }
+        if ($avoidRectangles !== []) {
+            $postBody = json_encode(['avoidAreas' => ['rectangles' => $avoidRectangles]]);
+            $raw = $callTomTom($url, $postBody ?: null);
+        }
+        // Si avoidAreas no pudo calcular ruta (ej. calle sin salida), respaldar con cálculo normal
+        if ($raw === null) {
+            $raw = $callTomTom($url, null);
         }
 
         if ($raw === null) {
