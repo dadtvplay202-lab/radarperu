@@ -4775,7 +4775,7 @@ export default function App() {
           onBearingChange={setBearing}
           onZoomChange={setMapZoom}
           onMapClick={handleMapClick}
-          showTrafficLayer={showTrafficLayer && isOnline}
+          showTrafficLayer={showTrafficLayer && isOnline && !tripActive}
           showFuelLayer={showFuelLayer}
           showParkingLayer={showParkingLayer}
           showAssistanceLayer={showAssistanceLayer}
