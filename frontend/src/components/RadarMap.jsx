@@ -3,7 +3,6 @@ import {
   Circle,
   MapContainer,
   Marker,
-  Pane,
   Polyline,
   Popup,
   TileLayer,
@@ -1067,83 +1066,81 @@ function RadarMap({
         );
       })}
 
-      {/* Etiquetas flotantes clicables con tiempo y km de cada ruta (siempre encima de los íconos y separadas entre sí) */}
-      <Pane name="routeBadgesPane" style={{ zIndex: 680, pointerEvents: 'none' }}>
-        {!tripActive &&
-          routeAlternatives.length > 0 &&
-          (() => {
-            const placedPositions = [];
-            const candidateRatios = [0.5, 0.32, 0.68, 0.22, 0.78, 0.42, 0.58];
+      {/* Etiquetas flotantes clicables con tiempo y km de cada ruta (en popupPane nativo: gira con el mapa y queda encima de íconos) */}
+      {!tripActive &&
+        routeAlternatives.length > 0 &&
+        (() => {
+          const placedPositions = [];
+          const candidateRatios = [0.5, 0.32, 0.68, 0.22, 0.78, 0.42, 0.58];
 
-            return routeAlternatives.map((alt, idx) => {
-              const pts = alt?.polyline;
-              if (!pts || pts.length < 2) return null;
+          return routeAlternatives.map((alt, idx) => {
+            const pts = alt?.polyline;
+            if (!pts || pts.length < 2) return null;
 
-              let bestPos = pts[Math.floor(pts.length * 0.5)];
-              if (placedPositions.length > 0) {
-                let bestScore = -1;
-                for (const ratio of candidateRatios) {
-                  const i = Math.min(pts.length - 1, Math.max(0, Math.floor(pts.length * ratio)));
-                  const cand = pts[i];
-                  let minDistSq = Infinity;
-                  for (const prev of placedPositions) {
-                    const dLat = cand[0] - prev[0];
-                    const dLng = cand[1] - prev[1];
-                    const dSq = dLat * dLat + dLng * dLng;
-                    if (dSq < minDistSq) minDistSq = dSq;
-                  }
-                  if (minDistSq > bestScore) {
-                    bestScore = minDistSq;
-                    bestPos = cand;
-                  }
+            let bestPos = pts[Math.floor(pts.length * 0.5)];
+            if (placedPositions.length > 0) {
+              let bestScore = -1;
+              for (const ratio of candidateRatios) {
+                const i = Math.min(pts.length - 1, Math.max(0, Math.floor(pts.length * ratio)));
+                const cand = pts[i];
+                let minDistSq = Infinity;
+                for (const prev of placedPositions) {
+                  const dLat = cand[0] - prev[0];
+                  const dLng = cand[1] - prev[1];
+                  const dSq = dLat * dLat + dLng * dLng;
+                  if (dSq < minDistSq) minDistSq = dSq;
+                }
+                if (minDistSq > bestScore) {
+                  bestScore = minDistSq;
+                  bestPos = cand;
                 }
               }
-              placedPositions.push(bestPos);
+            }
+            placedPositions.push(bestPos);
 
-              const isSelected = idx === selectedRouteIdx;
-              const modeEmoji =
-                alt.travelMode === 'bus' ? '🚌' : alt.travelMode === 'walking' ? '🚶' : '🚗';
-              const placeLeft = idx % 2 === 1;
-              const badgeIcon = L.divIcon({
-                className: 'custom-route-badge',
-                html: `<button type="button" class="route-time-pill ${isSelected ? 'selected' : ''}"><strong>${modeEmoji} ${formatDuration(alt.durationMin)}</strong><span>${alt.distanceKm} km</span></button>`,
-                iconSize: [72, 26],
-                iconAnchor: placeLeft ? [82, 13] : [-10, 13],
-              });
-              return (
-                <Marker
-                  key={`route-badge-${idx}-${isSelected ? 'sel' : 'alt'}-${alt.durationMin}-${alt.distanceKm}`}
-                  position={bestPos}
-                  icon={badgeIcon}
-                  pane="routeBadgesPane"
-                  interactive={true}
-                  bubblingMouseEvents={false}
-                  zIndexOffset={isSelected ? 1900 : 1700}
-                  eventHandlers={{
-                    add: (e) => {
-                      const el = e.target.getElement?.();
-                      if (el) {
-                        L.DomEvent.disableClickPropagation(el);
-                        el.style.pointerEvents = 'auto';
-                        el.onclick = (ev) => {
-                          ev.preventDefault();
-                          ev.stopPropagation();
-                          onSelectRouteRef.current?.(idx);
-                        };
-                      }
-                    },
-                    click: (e) => {
-                      L.DomEvent.stopPropagation(e);
-                      onSelectRouteRef.current?.(idx);
-                    },
-                  }}
-                />
-              );
+            const isSelected = idx === selectedRouteIdx;
+            const modeEmoji =
+              alt.travelMode === 'bus' ? '🚌' : alt.travelMode === 'walking' ? '🚶' : '🚗';
+            const placeLeft = idx % 2 === 1;
+            const badgeIcon = L.divIcon({
+              className: 'custom-route-badge',
+              html: `<button type="button" class="route-time-pill ${isSelected ? 'selected' : ''}"><strong>${modeEmoji} ${formatDuration(alt.durationMin)}</strong><span>${alt.distanceKm} km</span></button>`,
+              iconSize: [72, 26],
+              iconAnchor: placeLeft ? [82, 13] : [-10, 13],
             });
-          })()}
-      </Pane>
+            return (
+              <Marker
+                key={`route-badge-${idx}-${isSelected ? 'sel' : 'alt'}-${alt.durationMin}-${alt.distanceKm}`}
+                position={bestPos}
+                icon={badgeIcon}
+                pane="popupPane"
+                interactive={true}
+                bubblingMouseEvents={false}
+                zIndexOffset={isSelected ? 1900 : 1700}
+                eventHandlers={{
+                  add: (e) => {
+                    const el = e.target.getElement?.();
+                    if (el) {
+                      L.DomEvent.disableClickPropagation(el);
+                      el.style.pointerEvents = 'auto';
+                      el.onclick = (ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        onSelectRouteRef.current?.(idx);
+                      };
+                    }
+                  },
+                  click: (e) => {
+                    L.DomEvent.stopPropagation(e);
+                    onSelectRouteRef.current?.(idx);
+                  },
+                }}
+              />
+            );
+          });
+        })()}
 
-      {/* Ruta activa (encima de las rutas grises, pero debajo del tráfico en ruta y de todos los íconos) */}
+      {/* Ruta activa (en overlayPane nativo para girar 100% sincronizado con leaflet-rotate) */}
       {route?.polyline && (
         <>
           <OrderedPolyline
@@ -1171,85 +1168,20 @@ function RadarMap({
               dashArray: route.travelMode === 'walking' ? '4 8' : undefined,
             }}
           />
-          {/* Pane dedicado (zIndex 430) estrictamente ENCIMA de la ruta azul (overlayPane 400) para que el tráfico ámbar/rojo jamás quede tapado */}
-          <Pane name="routeTrafficPane" style={{ zIndex: 430, pointerEvents: 'none' }}>
-            {sampledTraffic !== null &&
-              sampledTraffic.map((sec, idx) => {
-                const isHeavy = sec.level === 'heavy';
-                const segColor = isHeavy ? '#ef4444' : '#f59e0b';
-                const outlineColor = isHeavy ? '#7f1d1d' : '#92400e';
-                const segMeters = computePolylineLengthMeters(sec.points);
-                return (
-                  <Fragment key={`sampled-traffic-${idx}-${sec.level}`}>
-                    <Polyline
-                      pane="routeTrafficPane"
-                      positions={sec.points}
-                      pathOptions={{
-                        color: outlineColor,
-                        weight: 9.5,
-                        opacity: 0.95,
-                        lineCap: 'round',
-                        lineJoin: 'round',
-                      }}
-                    />
-                    <Polyline
-                      pane="routeTrafficPane"
-                      positions={sec.points}
-                      pathOptions={{
-                        color: segColor,
-                        weight: 6.5,
-                        opacity: 1,
-                        lineCap: 'round',
-                        lineJoin: 'round',
-                      }}
-                    >
-                      <Popup>
-                        <div className="radar-popup">
-                          <span className="popup-tag" style={{ background: segColor }}>
-                            {isHeavy ? '🔴 Tráfico intenso' : '🟠 Tráfico moderado'}
-                          </span>
-                          <h4>{isHeavy ? 'Congestión fuerte en tu ruta' : 'Tránsito lento en tu ruta'}</h4>
-                          <p className="popup-desc">
-                            Tramo afectado: <strong>{formatDistance(segMeters)}</strong>
-                          </p>
-                        </div>
-                      </Popup>
-                    </Polyline>
-                  </Fragment>
-                );
-              })}
-            {(sampledTraffic === null ? route.trafficSections || [] : []).map((sec, idx) => {
-              if (sec.level === 'light') return null;
-              const segPoints = route.polyline.slice(sec.start, sec.end + 1);
-              if (segPoints.length < 2) return null;
+          {/* Tramos de tráfico ámbar/rojo en el mismo overlayPane (giran con el mapa) siempre encima de la línea azul */}
+          {sampledTraffic !== null &&
+            sampledTraffic.map((sec, idx) => {
               const isHeavy = sec.level === 'heavy';
               const segColor = isHeavy ? '#ef4444' : '#f59e0b';
               const outlineColor = isHeavy ? '#7f1d1d' : '#92400e';
-              const segMeters = computePolylineLengthMeters(segPoints);
-              const delaySec = Number(sec.delaySeconds || 0);
-              const delayText =
-                delaySec >= 60
-                  ? `+${Math.round(delaySec / 60)} min de retraso aprox.`
-                  : delaySec > 0
-                    ? `+${delaySec} s de retraso aprox.`
-                    : isHeavy
-                      ? 'Velocidad muy reducida en este tramo'
-                      : 'Tránsito lento en este tramo';
-              const catLabels = {
-                JAM: 'Congestión vehicular',
-                ROAD_WORK: 'Obras en la vía',
-                ROAD_CLOSURE: 'Cierre de vía',
-                ACCIDENT: 'Accidente reportado',
-                LANE_CLOSURE: 'Carril cerrado',
-                DANGEROUS_CONDITIONS: 'Condiciones peligrosas',
-                WEATHER: 'Clima adverso',
-              };
-              const causeLabel = catLabels[sec.category] || 'Congestión vehicular';
+              const segMeters = computePolylineLengthMeters(sec.points);
+              const trafficOrderKey = `st-${selectedRouteIdx}-${route.polyline.length}-${sampledTraffic.length}-${idx}`;
               return (
-                <Fragment key={`traffic-sec-${idx}-${sec.start}`}>
-                  <Polyline
-                    pane="routeTrafficPane"
-                    positions={segPoints}
+                <Fragment key={`sampled-traffic-${idx}-${sec.level}`}>
+                  <OrderedPolyline
+                    order="front"
+                    orderKey={`${trafficOrderKey}-out`}
+                    positions={sec.points}
                     pathOptions={{
                       color: outlineColor,
                       weight: 9.5,
@@ -1258,9 +1190,10 @@ function RadarMap({
                       lineJoin: 'round',
                     }}
                   />
-                  <Polyline
-                    pane="routeTrafficPane"
-                    positions={segPoints}
+                  <OrderedPolyline
+                    order="front"
+                    orderKey={`${trafficOrderKey}-fill`}
+                    positions={sec.points}
                     pathOptions={{
                       color: segColor,
                       weight: 6.5,
@@ -1274,19 +1207,87 @@ function RadarMap({
                         <span className="popup-tag" style={{ background: segColor }}>
                           {isHeavy ? '🔴 Tráfico intenso' : '🟠 Tráfico moderado'}
                         </span>
-                        <h4>{causeLabel}</h4>
+                        <h4>{isHeavy ? 'Congestión fuerte en tu ruta' : 'Tránsito lento en tu ruta'}</h4>
                         <p className="popup-desc">
                           Tramo afectado: <strong>{formatDistance(segMeters)}</strong>
-                          <br />
-                          {delayText}
                         </p>
                       </div>
                     </Popup>
-                  </Polyline>
+                  </OrderedPolyline>
                 </Fragment>
               );
             })}
-          </Pane>
+          {(sampledTraffic === null ? route.trafficSections || [] : []).map((sec, idx) => {
+            if (sec.level === 'light') return null;
+            const segPoints = route.polyline.slice(sec.start, sec.end + 1);
+            if (segPoints.length < 2) return null;
+            const isHeavy = sec.level === 'heavy';
+            const segColor = isHeavy ? '#ef4444' : '#f59e0b';
+            const outlineColor = isHeavy ? '#7f1d1d' : '#92400e';
+            const segMeters = computePolylineLengthMeters(segPoints);
+            const delaySec = Number(sec.delaySeconds || 0);
+            const delayText =
+              delaySec >= 60
+                ? `+${Math.round(delaySec / 60)} min de retraso aprox.`
+                : delaySec > 0
+                  ? `+${delaySec} s de retraso aprox.`
+                  : isHeavy
+                    ? 'Velocidad muy reducida en este tramo'
+                    : 'Tránsito lento en este tramo';
+            const catLabels = {
+              JAM: 'Congestión vehicular',
+              ROAD_WORK: 'Obras en la vía',
+              ROAD_CLOSURE: 'Cierre de vía',
+              ACCIDENT: 'Accidente reportado',
+              LANE_CLOSURE: 'Carril cerrado',
+              DANGEROUS_CONDITIONS: 'Condiciones peligrosas',
+              WEATHER: 'Clima adverso',
+            };
+            const causeLabel = catLabels[sec.category] || 'Congestión vehicular';
+            const secOrderKey = `tt-${selectedRouteIdx}-${route.polyline.length}-${idx}`;
+            return (
+              <Fragment key={`traffic-sec-${idx}-${sec.start}`}>
+                <OrderedPolyline
+                  order="front"
+                  orderKey={`${secOrderKey}-out`}
+                  positions={segPoints}
+                  pathOptions={{
+                    color: outlineColor,
+                    weight: 9.5,
+                    opacity: 0.95,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                  }}
+                />
+                <OrderedPolyline
+                  order="front"
+                  orderKey={`${secOrderKey}-fill`}
+                  positions={segPoints}
+                  pathOptions={{
+                    color: segColor,
+                    weight: 6.5,
+                    opacity: 1,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                  }}
+                >
+                  <Popup>
+                    <div className="radar-popup">
+                      <span className="popup-tag" style={{ background: segColor }}>
+                        {isHeavy ? '🔴 Tráfico intenso' : '🟠 Tráfico moderado'}
+                      </span>
+                      <h4>{causeLabel}</h4>
+                      <p className="popup-desc">
+                        Tramo afectado: <strong>{formatDistance(segMeters)}</strong>
+                        <br />
+                        {delayText}
+                      </p>
+                    </div>
+                  </Popup>
+                </OrderedPolyline>
+              </Fragment>
+            );
+          })}
         </>
       )}
 
