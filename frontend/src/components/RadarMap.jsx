@@ -24,6 +24,7 @@ import { getTomTomTrafficConfig } from '../services/trafficTomTom';
 import { resolveTollAssistance } from '../services/tollConcessions';
 import PlacesMapLayers from './PlacesMapLayers';
 import VectorBasemapLayer from './VectorBasemapLayer';
+import { sampleRouteTraffic } from '../services/routeTrafficSampler';
 
 const RADAR_META = {
   speed_camera: { label: 'Cámara fija', color: '#ef4444', badge: '📷' },
@@ -785,6 +786,58 @@ function RadarMap({
 }) {
   const tomtom = getTomTomTrafficConfig();
   const [vectorReady, setVectorReady] = useState(false);
+  const [sampledTraffic, setSampledTraffic] = useState(null);
+  const trafficSampleRef = useRef({ key: '', at: 0, timer: null, busy: false });
+  const routePolylineForTraffic = route?.polyline;
+
+  // Colorear la ruta con el tráfico real (verde/ámbar/rojo) leyendo el flujo en vivo bajo la línea, como Google Maps
+  useEffect(() => {
+    const poly = routePolylineForTraffic;
+    const state = trafficSampleRef.current;
+    if (!Array.isArray(poly) || poly.length < 2 || route?.travelMode === 'walking') {
+      setSampledTraffic(null);
+      state.key = '';
+      return undefined;
+    }
+    const last = poly[poly.length - 1];
+    const routeKey = `${selectedRouteIdx}:${Number(last[0]).toFixed(4)},${Number(last[1]).toFixed(4)}`;
+    const isNewRoute = routeKey !== state.key;
+    const now = Date.now();
+    const wait = isNewRoute ? 150 : Math.max(250, 9000 - (now - state.at));
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = setTimeout(async () => {
+      if (state.busy) return;
+      state.busy = true;
+      try {
+        const sections = await sampleRouteTraffic(poly);
+        state.key = routeKey;
+        state.at = Date.now();
+        setSampledTraffic(sections);
+      } catch {
+        setSampledTraffic(null);
+      } finally {
+        state.busy = false;
+      }
+    }, wait);
+    return () => {
+      if (state.timer) clearTimeout(state.timer);
+    };
+  }, [routePolylineForTraffic, selectedRouteIdx, route?.travelMode]);
+
+  // Refrescar el tráfico de la ruta cada 2 minutos aunque no cambie la línea
+  useEffect(() => {
+    if (!routePolylineForTraffic?.length) return undefined;
+    const id = setInterval(() => {
+      trafficSampleRef.current.at = 0;
+      sampleRouteTraffic(routePolylineForTraffic)
+        .then((sections) => {
+          trafficSampleRef.current.at = Date.now();
+          setSampledTraffic(sections);
+        })
+        .catch(() => {});
+    }, 120000);
+    return () => clearInterval(id);
+  }, [routePolylineForTraffic]);
   const trafficTileUrl =
     tomtom.enabled && tomtom.tileUrl
       ? tomtom.tileUrl
@@ -1116,7 +1169,52 @@ function RadarMap({
           />
           {/* Pane dedicado (zIndex 430) estrictamente ENCIMA de la ruta azul (overlayPane 400) para que el tráfico ámbar/rojo jamás quede tapado */}
           <Pane name="routeTrafficPane" style={{ zIndex: 430 }}>
-            {(route.trafficSections || []).map((sec, idx) => {
+            {sampledTraffic !== null &&
+              sampledTraffic.map((sec, idx) => {
+                const isHeavy = sec.level === 'heavy';
+                const segColor = isHeavy ? '#ef4444' : '#f59e0b';
+                const outlineColor = isHeavy ? '#7f1d1d' : '#92400e';
+                const segMeters = computePolylineLengthMeters(sec.points);
+                return (
+                  <Fragment key={`sampled-traffic-${idx}-${sec.level}`}>
+                    <Polyline
+                      pane="routeTrafficPane"
+                      positions={sec.points}
+                      pathOptions={{
+                        color: outlineColor,
+                        weight: 9.5,
+                        opacity: 0.95,
+                        lineCap: 'round',
+                        lineJoin: 'round',
+                      }}
+                    />
+                    <Polyline
+                      pane="routeTrafficPane"
+                      positions={sec.points}
+                      pathOptions={{
+                        color: segColor,
+                        weight: 6.5,
+                        opacity: 1,
+                        lineCap: 'round',
+                        lineJoin: 'round',
+                      }}
+                    >
+                      <Popup>
+                        <div className="radar-popup">
+                          <span className="popup-tag" style={{ background: segColor }}>
+                            {isHeavy ? '🔴 Tráfico intenso' : '🟠 Tráfico moderado'}
+                          </span>
+                          <h4>{isHeavy ? 'Congestión fuerte en tu ruta' : 'Tránsito lento en tu ruta'}</h4>
+                          <p className="popup-desc">
+                            Tramo afectado: <strong>{formatDistance(segMeters)}</strong>
+                          </p>
+                        </div>
+                      </Popup>
+                    </Polyline>
+                  </Fragment>
+                );
+              })}
+            {(sampledTraffic === null ? route.trafficSections || [] : []).map((sec, idx) => {
               if (sec.level === 'light') return null;
               const segPoints = route.polyline.slice(sec.start, sec.end + 1);
               if (segPoints.length < 2) return null;
