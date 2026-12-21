@@ -23,7 +23,6 @@ import { getTomTomTrafficConfig } from '../services/trafficTomTom';
 import { resolveTollAssistance } from '../services/tollConcessions';
 import PlacesMapLayers from './PlacesMapLayers';
 import VectorBasemapLayer from './VectorBasemapLayer';
-import { sampleRouteTraffic } from '../services/routeTrafficSampler';
 
 const RADAR_META = {
   speed_camera: { label: 'Cámara fija', color: '#ef4444', badge: '📷' },
@@ -676,8 +675,10 @@ function MapController({
   }, [bearing, map]);
 
   useEffect(() => {
+    let rotateTimer = null;
     let lastReportedBearing = null;
     const commitBearing = () => {
+      rotateTimer = null;
       if (typeof map.getBearing === 'function' && onBearingChange) {
         const next = Math.round(map.getBearing());
         if (next !== lastReportedBearing) {
@@ -686,15 +687,21 @@ function MapController({
         }
       }
     };
+    const handleRotate = () => {
+      if (rotateTimer) return;
+      rotateTimer = setTimeout(commitBearing, 120);
+    };
     const handleZoom = () => {
       if (onZoomChange) {
         onZoomChange(map.getZoom());
       }
     };
-    // Solo notificar a React al terminar de girar (VectorBasemapLayer sincroniza el giro directo a 60fps sin re-renderizar App)
+    map.on('rotate', handleRotate);
     map.on('rotateend', commitBearing);
     map.on('zoomend', handleZoom);
     return () => {
+      if (rotateTimer) clearTimeout(rotateTimer);
+      map.off('rotate', handleRotate);
       map.off('rotateend', commitBearing);
       map.off('zoomend', handleZoom);
     };
@@ -785,60 +792,6 @@ function RadarMap({
 }) {
   const tomtom = getTomTomTrafficConfig();
   const [vectorReady, setVectorReady] = useState(false);
-  const onSelectRouteRef = useRef(onSelectRoute);
-  onSelectRouteRef.current = onSelectRoute;
-  const [sampledTraffic, setSampledTraffic] = useState(null);
-  const trafficSampleRef = useRef({ key: '', at: 0, timer: null, busy: false });
-  const routePolylineForTraffic = route?.polyline;
-
-  // Colorear la ruta con el tráfico real (verde/ámbar/rojo) leyendo el flujo en vivo bajo la línea, como Google Maps
-  useEffect(() => {
-    const poly = routePolylineForTraffic;
-    const state = trafficSampleRef.current;
-    if (!Array.isArray(poly) || poly.length < 2 || route?.travelMode === 'walking') {
-      setSampledTraffic(null);
-      state.key = '';
-      return undefined;
-    }
-    const last = poly[poly.length - 1];
-    const routeKey = `${selectedRouteIdx}:${Number(last[0]).toFixed(4)},${Number(last[1]).toFixed(4)}`;
-    const isNewRoute = routeKey !== state.key;
-    const now = Date.now();
-    const wait = isNewRoute ? 150 : Math.max(250, 9000 - (now - state.at));
-    if (state.timer) clearTimeout(state.timer);
-    state.timer = setTimeout(async () => {
-      if (state.busy) return;
-      state.busy = true;
-      try {
-        const sections = await sampleRouteTraffic(poly);
-        state.key = routeKey;
-        state.at = Date.now();
-        setSampledTraffic(sections);
-      } catch {
-        setSampledTraffic(null);
-      } finally {
-        state.busy = false;
-      }
-    }, wait);
-    return () => {
-      if (state.timer) clearTimeout(state.timer);
-    };
-  }, [routePolylineForTraffic, selectedRouteIdx, route?.travelMode]);
-
-  // Refrescar el tráfico de la ruta cada 2 minutos aunque no cambie la línea
-  useEffect(() => {
-    if (!routePolylineForTraffic?.length) return undefined;
-    const id = setInterval(() => {
-      trafficSampleRef.current.at = 0;
-      sampleRouteTraffic(routePolylineForTraffic)
-        .then((sections) => {
-          trafficSampleRef.current.at = Date.now();
-          setSampledTraffic(sections);
-        })
-        .catch(() => {});
-    }, 120000);
-    return () => clearInterval(id);
-  }, [routePolylineForTraffic]);
   const trafficTileUrl =
     tomtom.enabled && tomtom.tileUrl
       ? tomtom.tileUrl
@@ -1066,7 +1019,7 @@ function RadarMap({
         );
       })}
 
-      {/* Etiquetas flotantes clicables con tiempo y km de cada ruta (en popupPane nativo: gira con el mapa y queda encima de íconos) */}
+      {/* Etiquetas flotantes clicables con tiempo y km de cada ruta (siempre encima de los íconos y separadas entre sí) */}
       {!tripActive &&
         routeAlternatives.length > 0 &&
         (() => {
@@ -1110,7 +1063,7 @@ function RadarMap({
             });
             return (
               <Marker
-                key={`route-badge-${idx}-${isSelected ? 'sel' : 'alt'}-${alt.durationMin}-${alt.distanceKm}`}
+                key={`route-badge-${idx}-${isSelected ? 'sel' : 'alt'}-${alt.durationMin}`}
                 position={bestPos}
                 icon={badgeIcon}
                 pane="popupPane"
@@ -1126,13 +1079,13 @@ function RadarMap({
                       el.onclick = (ev) => {
                         ev.preventDefault();
                         ev.stopPropagation();
-                        onSelectRouteRef.current?.(idx);
+                        onSelectRoute?.(idx);
                       };
                     }
                   },
                   click: (e) => {
                     L.DomEvent.stopPropagation(e);
-                    onSelectRouteRef.current?.(idx);
+                    onSelectRoute?.(idx);
                   },
                 }}
               />
@@ -1140,20 +1093,14 @@ function RadarMap({
           });
         })()}
 
-      {/* Ruta activa (en overlayPane nativo para girar 100% sincronizado con leaflet-rotate) */}
+      {/* Ruta activa (encima de las rutas grises, pero debajo de todos los iconos de peajes/cámaras/etc.) */}
       {route?.polyline && (
         <>
           <OrderedPolyline
             order="front"
             orderKey={`outline-${selectedRouteIdx}-${routeAlternatives.length}`}
             positions={route.polyline}
-            pathOptions={{
-              color: '#1e3a8a',
-              weight: 7.5,
-              opacity: showTrafficLayer ? 0.72 : 0.88,
-              lineCap: 'round',
-              lineJoin: 'round',
-            }}
+            pathOptions={{ color: '#1e3a8a', weight: 8.5, opacity: 0.88, lineCap: 'round', lineJoin: 'round' }}
           />
           <OrderedPolyline
             order="front"
@@ -1161,69 +1108,19 @@ function RadarMap({
             positions={route.polyline}
             pathOptions={{
               color: route.travelMode === 'walking' ? '#0ea5e9' : '#3b82f6',
-              weight: 4.8,
-              opacity: showTrafficLayer ? 0.78 : 0.96,
+              weight: 5.5,
+              opacity: 0.96,
               lineCap: 'round',
               lineJoin: 'round',
               dashArray: route.travelMode === 'walking' ? '4 8' : undefined,
             }}
           />
-          {/* Tramos de tráfico ámbar/rojo en el mismo overlayPane (giran con el mapa) siempre encima de la línea azul */}
-          {sampledTraffic !== null &&
-            sampledTraffic.map((sec, idx) => {
-              const isHeavy = sec.level === 'heavy';
-              const segColor = isHeavy ? '#ef4444' : '#f59e0b';
-              const outlineColor = isHeavy ? '#7f1d1d' : '#92400e';
-              const segMeters = computePolylineLengthMeters(sec.points);
-              const trafficOrderKey = `st-${selectedRouteIdx}-${route.polyline.length}-${sampledTraffic.length}-${idx}`;
-              return (
-                <Fragment key={`sampled-traffic-${idx}-${sec.level}`}>
-                  <OrderedPolyline
-                    order="front"
-                    orderKey={`${trafficOrderKey}-out`}
-                    positions={sec.points}
-                    pathOptions={{
-                      color: outlineColor,
-                      weight: 8,
-                      opacity: 0.92,
-                      lineCap: 'round',
-                      lineJoin: 'round',
-                    }}
-                  />
-                  <OrderedPolyline
-                    order="front"
-                    orderKey={`${trafficOrderKey}-fill`}
-                    positions={sec.points}
-                    pathOptions={{
-                      color: segColor,
-                      weight: 5.2,
-                      opacity: 1,
-                      lineCap: 'round',
-                      lineJoin: 'round',
-                    }}
-                  >
-                    <Popup>
-                      <div className="radar-popup">
-                        <span className="popup-tag" style={{ background: segColor }}>
-                          {isHeavy ? '🔴 Tráfico intenso' : '🟠 Tráfico moderado'}
-                        </span>
-                        <h4>{isHeavy ? 'Congestión fuerte en tu ruta' : 'Tránsito lento en tu ruta'}</h4>
-                        <p className="popup-desc">
-                          Tramo afectado: <strong>{formatDistance(segMeters)}</strong>
-                        </p>
-                      </div>
-                    </Popup>
-                  </OrderedPolyline>
-                </Fragment>
-              );
-            })}
-          {(sampledTraffic === null ? route.trafficSections || [] : []).map((sec, idx) => {
+          {(route.trafficSections || []).map((sec, idx) => {
             if (sec.level === 'light') return null;
             const segPoints = route.polyline.slice(sec.start, sec.end + 1);
             if (segPoints.length < 2) return null;
             const isHeavy = sec.level === 'heavy';
             const segColor = isHeavy ? '#ef4444' : '#f59e0b';
-            const outlineColor = isHeavy ? '#7f1d1d' : '#92400e';
             const segMeters = computePolylineLengthMeters(segPoints);
             const delaySec = Number(sec.delaySeconds || 0);
             const delayText =
@@ -1244,48 +1141,28 @@ function RadarMap({
               WEATHER: 'Clima adverso',
             };
             const causeLabel = catLabels[sec.category] || 'Congestión vehicular';
-            const secOrderKey = `tt-${selectedRouteIdx}-${route.polyline.length}-${idx}`;
             return (
-              <Fragment key={`traffic-sec-${idx}-${sec.start}`}>
-                <OrderedPolyline
-                  order="front"
-                  orderKey={`${secOrderKey}-out`}
-                  positions={segPoints}
-                  pathOptions={{
-                    color: outlineColor,
-                    weight: 8,
-                    opacity: 0.92,
-                    lineCap: 'round',
-                    lineJoin: 'round',
-                  }}
-                />
-                <OrderedPolyline
-                  order="front"
-                  orderKey={`${secOrderKey}-fill`}
-                  positions={segPoints}
-                  pathOptions={{
-                    color: segColor,
-                    weight: 5.2,
-                    opacity: 1,
-                    lineCap: 'round',
-                    lineJoin: 'round',
-                  }}
-                >
-                  <Popup>
-                    <div className="radar-popup">
-                      <span className="popup-tag" style={{ background: segColor }}>
-                        {isHeavy ? '🔴 Tráfico intenso' : '🟠 Tráfico moderado'}
-                      </span>
-                      <h4>{causeLabel}</h4>
-                      <p className="popup-desc">
-                        Tramo afectado: <strong>{formatDistance(segMeters)}</strong>
-                        <br />
-                        {delayText}
-                      </p>
-                    </div>
-                  </Popup>
-                </OrderedPolyline>
-              </Fragment>
+              <OrderedPolyline
+                key={`traffic-sec-${idx}-${sec.start}`}
+                order="front"
+                orderKey={`sec-${selectedRouteIdx}-${routeAlternatives.length}-${idx}`}
+                positions={segPoints}
+                pathOptions={{ color: segColor, weight: 7.5, opacity: 1 }}
+              >
+                <Popup>
+                  <div className="radar-popup">
+                    <span className="popup-tag" style={{ background: segColor }}>
+                      {isHeavy ? '🔴 Tráfico intenso' : '🟠 Tráfico moderado'}
+                    </span>
+                    <h4>{causeLabel}</h4>
+                    <p className="popup-desc">
+                      Tramo afectado: <strong>{formatDistance(segMeters)}</strong>
+                      <br />
+                      {delayText}
+                    </p>
+                  </div>
+                </Popup>
+              </OrderedPolyline>
             );
           })}
         </>
