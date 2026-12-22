@@ -1019,7 +1019,8 @@ export default function PlacesMapLayers({
   }, [showFuel, zoom, bounds]);
 
   useEffect(() => {
-    if (!showParking || zoom < 13 || !bounds) return;
+    // Parqueos solo se cargan y muestran cuando el zoom está muy cerca (>= 16)
+    if (!showParking || zoom < 16 || !bounds) return;
     const south = bounds.getSouth();
     const west = bounds.getWest();
     const north = bounds.getNorth();
@@ -1123,18 +1124,20 @@ export default function PlacesMapLayers({
     });
   };
 
-  // Grifos solo visibles con zoom muy cercano (>= 16), salvo en modo reubicación
+  // Grifos y parqueos solo visibles con zoom muy cercano (>= 16), salvo en modo reubicación
   const visibleFuel = useMemo(() => {
     if (!showFuel) return [];
     if (!repositionMode && zoom < 16) return [];
     return filterVisible(mergedFuelStations);
   }, [showFuel, repositionMode, mergedFuelStations, zoom, bounds, userPosition]);
-  const visibleParking = useMemo(
-    () => (showParking ? filterVisible(mergedParkingLots) : []),
-    [showParking, mergedParkingLots, zoom, bounds, userPosition]
-  );
+  const visibleParking = useMemo(() => {
+    if (!showParking) return [];
+    if (!repositionMode && zoom < 16) return [];
+    return filterVisible(mergedParkingLots);
+  }, [showParking, repositionMode, mergedParkingLots, zoom, bounds, userPosition]);
   useEffect(() => {
-    if (!showAssistance || zoom < 13 || !bounds) return;
+    // Auxilio vial solo se carga y muestra cuando el zoom está muy cerca (>= 16)
+    if (!showAssistance || zoom < 16 || !bounds) return;
     const south = bounds.getSouth();
     const west = bounds.getWest();
     const north = bounds.getNorth();
@@ -1186,10 +1189,12 @@ export default function PlacesMapLayers({
     return merged;
   }, [roadsideServices, viewportOsmAssistance]);
 
-  const visibleAssistance = useMemo(
-    () => (showAssistance ? filterVisible(mergedRoadsideServices) : []),
-    [showAssistance, mergedRoadsideServices, zoom, bounds, userPosition]
-  );
+  // Auxilio vial solo visible con zoom muy cercano (>= 16), salvo en modo reubicación
+  const visibleAssistance = useMemo(() => {
+    if (!showAssistance) return [];
+    if (!repositionMode && zoom < 16) return [];
+    return filterVisible(mergedRoadsideServices);
+  }, [showAssistance, repositionMode, mergedRoadsideServices, zoom, bounds, userPosition]);
 
   return (
     <>

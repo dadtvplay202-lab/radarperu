@@ -139,22 +139,29 @@ function TollRates({ description, radar }) {
       </div>
       {concession && (
         <div className="toll-concession-aid">
-          <strong>🚨 Auxilio vial 24 h ({concession.concessionaire})</strong>
-          <p className="popup-desc" style={{ margin: '3px 0 6px' }}>
-            {concession.services}
-          </p>
+          <strong>
+            🚨 {concession.freeTow ? 'Grúa / Auxilio gratis 24 h' : 'Auxilio vial'} ({concession.name})
+          </strong>
+          {concession.corridor && (
+            <p className="popup-desc" style={{ margin: '3px 0 6px' }}>
+              {concession.corridor}
+            </p>
+          )}
           <div className="popup-actions" style={{ gap: 6, flexWrap: 'wrap' }}>
-            <a
-              href={`tel:${concession.phone.replace(/[^\d+]/g, '')}`}
-              className="btn-confirm-popup"
-              style={{ textDecoration: 'none' }}
-            >
-              📞 {concession.phone}
-            </a>
+            {(concession.phones || []).map((ph, i) => (
+              <a
+                key={i}
+                href={`tel:${String(ph.tel || ph.label || '').replace(/[^\d+]/g, '')}`}
+                className="btn-confirm-popup"
+                style={{ textDecoration: 'none' }}
+              >
+                📞 {ph.label}
+              </a>
+            ))}
             {concession.whatsapp && (
               <a
                 href={`https://wa.me/${concession.whatsapp}?text=${encodeURIComponent(
-                  `Hola ${concession.concessionaire}, necesito auxilio vial / grúa cerca de ${radar?.title || 'este peaje'}.`
+                  `Hola ${concession.name}, necesito auxilio vial / grúa cerca de ${radar?.title || 'este peaje'}.`
                 )}`}
                 target="_blank"
                 rel="noopener noreferrer"
