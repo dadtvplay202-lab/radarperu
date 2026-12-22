@@ -84,11 +84,18 @@ function extractHouseNumber(query) {
 }
 
 function cleanStreetToken(raw) {
-  return String(raw || '')
+  const trimmed = String(raw || '')
     .trim()
-    .replace(/^(av\.?|avenida|jr\.?|jiron|jirón|calle|ca\.?|pasaje|psje\.?|prol\.?|prolongacion|prolongación)\s+/i, '')
     .replace(/["'\\]/g, '')
     .trim();
+  const stripped = trimmed
+    .replace(/^(av\.?|avenida|jr\.?|jiron|jirón|calle|ca\.?|pasaje|psje\.?|prol\.?|prolongacion|prolongación)\s+/i, '')
+    .trim();
+  // Conservar prefijo en calles numeradas o de letra corta (ej. "Calle 18", "Calle 3", "Avenida B")
+  if (!stripped || /^\d+[a-z]?$/i.test(stripped) || stripped.length < 3) {
+    return trimmed;
+  }
+  return stripped;
 }
 
 const PERU_CITIES_RE =

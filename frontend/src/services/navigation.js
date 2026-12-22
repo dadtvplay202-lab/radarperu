@@ -591,20 +591,22 @@ export function findClosestStepIndex(position, steps, currentIdx = 0, minDistSee
   return idx;
 }
 
-/**
- * Calcula la distancia mínima (en metros) desde la posición GPS actual
- * hasta cualquiera de los segmentos de la polilínea de la ruta.
- */
-export function distanceToPolylineMeters(position, polyline) {
-  if (!position || !polyline || polyline.length < 2) return Infinity;
+// Caché del último segmento cercano por instancia de polilínea (O(1) en avance continuo por GPS)
+const lastPolylineSegIdx = new WeakMap();
 
-  const lat0 = position.lat;
-  const lng0 = position.lng;
+/**
+ * Escanea un rango [fromIdx, toIdx] de segmentos usando proyección plana en metros cuadrados
+ * (sin sin/cos/atan2/sqrt por segmento).
+ */
+function scanPolylineRange(lat0, lng0, polyline, fromIdx, toIdx) {
   const metersPerLat = 111320;
   const metersPerLng = 111320 * Math.cos((lat0 * Math.PI) / 180);
-
+  let bestIdx = fromIdx;
+  let bestT = 0;
   let minSq = Infinity;
-  for (let i = 0; i < polyline.length - 1; i += 1) {
+
+  const end = Math.min(toIdx, polyline.length - 2);
+  for (let i = Math.max(0, fromIdx); i <= end; i += 1) {
     const [aLat, aLng] = polyline[i];
     const [bLat, bLng] = polyline[i + 1];
 
@@ -626,10 +628,39 @@ export function distanceToPolylineMeters(position, polyline) {
     const distSq = px * px + py * py;
     if (distSq < minSq) {
       minSq = distSq;
+      bestIdx = i;
+      bestT = t;
     }
   }
 
-  return Math.sqrt(minSq);
+  return { bestIdx, bestT, minSq };
+}
+
+/**
+ * Calcula la distancia mínima (en metros) desde la posición GPS actual
+ * hasta cualquiera de los segmentos de la polilínea de la ruta.
+ * Revisa primero una ventana local alrededor del último segmento recorrido;
+ * si no está dentro de 45 m, hace el barrido completo de respaldo.
+ */
+export function distanceToPolylineMeters(position, polyline) {
+  if (!position || !polyline || polyline.length < 2) return Infinity;
+
+  const lat0 = position.lat;
+  const lng0 = position.lng;
+  const lastSeg = polyline.length - 2;
+  const hint = lastPolylineSegIdx.get(polyline);
+
+  if (typeof hint === 'number' && lastSeg > 90) {
+    const localFrom = Math.max(0, hint - 8);
+    const localTo = Math.min(lastSeg, hint + 80);
+    const local = scanPolylineRange(lat0, lng0, polyline, localFrom, localTo);
+    if (local.minSq <= 45 * 45) {
+      return Math.sqrt(local.minSq);
+    }
+  }
+
+  const full = scanPolylineRange(lat0, lng0, polyline, 0, lastSeg);
+  return Math.sqrt(full.minSq);
 }
 
 const ROUTE_CAMERA_TYPES = new Set(['speed_camera', 'red_light_camera', 'mobile_radar']);
@@ -707,10 +738,15 @@ export function computePolylineLengthMeters(polyline) {
   return total;
 }
 
-export function sliceRemainingPolyline(position, polyline, minIdx = 0) {
+/**
+ * Alinea la posición GPS al segmento más cercano de la polilínea avanzando
+ * desde el último segmento conocido (ventana local O(1) con respaldo completo si se desvía).
+ * Si `includeRemaining` es false, evita copiar miles de puntos del arreglo en cada tick.
+ */
+export function snapToPolyline(position, polyline, minIdx = null, includeRemaining = false) {
   if (!position || !Array.isArray(polyline) || polyline.length < 2) {
     return {
-      remainingPolyline: polyline || [],
+      remainingPolyline: includeRemaining ? polyline || [] : null,
       nextIdx: 0,
       snappedPoint: null,
       snapDistanceMeters: Infinity,
@@ -718,42 +754,36 @@ export function sliceRemainingPolyline(position, polyline, minIdx = 0) {
     };
   }
 
-  const startSearch = Math.max(0, Math.min(minIdx, polyline.length - 2));
-  const cosLat = Math.cos((position.lat * Math.PI) / 180);
-  let bestSegIdx = startSearch;
-  let bestProj = polyline[startSearch];
-  let minDist = Infinity;
+  const lastSeg = polyline.length - 2;
+  const cachedIdx = lastPolylineSegIdx.get(polyline);
+  const hint =
+    typeof minIdx === 'number' && minIdx > 0
+      ? minIdx
+      : typeof cachedIdx === 'number'
+        ? cachedIdx
+        : 0;
+  const startSearch = Math.max(0, Math.min(hint, lastSeg));
 
-  for (let i = startSearch; i < polyline.length - 1; i += 1) {
-    const [aLat, aLng] = polyline[i];
-    const [bLat, bLng] = polyline[i + 1];
-    const ax = aLng * cosLat;
-    const ay = aLat;
-    const bx = bLng * cosLat;
-    const by = bLat;
-    const px = position.lng * cosLat;
-    const py = position.lat;
+  // 1. Búsqueda rápida en ventana local alrededor del último segmento cercano
+  const localFrom = Math.max(0, startSearch - 6);
+  const localTo = Math.min(lastSeg, startSearch + 80);
+  let best = scanPolylineRange(position.lat, position.lng, polyline, localFrom, localTo);
 
-    const dx = bx - ax;
-    const dy = by - ay;
-    const lenSq = dx * dx + dy * dy;
-    let t = lenSq > 1e-12 ? ((px - ax) * dx + (py - ay) * dy) / lenSq : 0;
-    t = Math.max(0, Math.min(1, t));
-
-    const projLat = aLat + t * (bLat - aLat);
-    const projLng = aLng + t * (bLng - aLng);
-    const d = haversineMeters(position.lat, position.lng, projLat, projLng);
-    if (d < minDist) {
-      minDist = d;
-      bestSegIdx = i;
-      bestProj = [projLat, projLng];
+  // 2. Respaldo automático solo si el vehículo saltó de tramo o se alejó (> 65 m)
+  if (best.minSq > 65 * 65 && (localFrom > 0 || localTo < lastSeg)) {
+    const fullFrom = typeof minIdx === 'number' && minIdx > 0 ? startSearch : 0;
+    const full = scanPolylineRange(position.lat, position.lng, polyline, fullFrom, lastSeg);
+    if (full.minSq < best.minSq) {
+      best = full;
     }
   }
+
+  const minDist = Math.sqrt(best.minSq);
 
   // Si está muy lejos de la ruta (> 150 m), mantener polilínea mientras recalcula
   if (minDist > 150) {
     return {
-      remainingPolyline: polyline,
+      remainingPolyline: includeRemaining ? polyline : null,
       nextIdx: startSearch,
       snappedPoint: null,
       snapDistanceMeters: minDist,
@@ -761,18 +791,27 @@ export function sliceRemainingPolyline(position, polyline, minIdx = 0) {
     };
   }
 
+  const bestSegIdx = best.bestIdx;
+  lastPolylineSegIdx.set(polyline, bestSegIdx);
+
   const [segALat, segALng] = polyline[bestSegIdx];
   const [segBLat, segBLng] = polyline[bestSegIdx + 1];
+  const projLat = segALat + best.bestT * (segBLat - segALat);
+  const projLng = segALng + best.bestT * (segBLng - segALng);
   const segmentHeading = bearingDegrees(segALat, segALng, segBLat, segBLng);
-  const anchorPoint = minDist <= 35 ? bestProj : [position.lat, position.lng];
+  const anchorPoint = minDist <= 35 ? [projLat, projLng] : [position.lat, position.lng];
 
   return {
-    remainingPolyline: [anchorPoint, ...polyline.slice(bestSegIdx + 1)],
+    remainingPolyline: includeRemaining ? [anchorPoint, ...polyline.slice(bestSegIdx + 1)] : null,
     nextIdx: bestSegIdx,
-    snappedPoint: minDist <= 30 ? { lat: bestProj[0], lng: bestProj[1] } : null,
+    snappedPoint: minDist <= 30 ? { lat: projLat, lng: projLng } : null,
     snapDistanceMeters: minDist,
     segmentHeading,
   };
+}
+
+export function sliceRemainingPolyline(position, polyline, minIdx = 0) {
+  return snapToPolyline(position, polyline, minIdx, true);
 }
 
 export function findNearestRadar(position, radars) {

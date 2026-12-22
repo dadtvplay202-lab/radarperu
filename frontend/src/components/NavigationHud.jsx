@@ -1,5 +1,7 @@
+import { memo } from 'react';
 import { AlertTriangle, Navigation, OctagonAlert, Share2 } from 'lucide-react';
 import { formatDistance, formatDuration } from '../services/navigation';
+import { useLiveGpsPosition } from '../services/gpsStore';
 
 const CONTROL_LABELS = {
   speed_camera: '📷 Cámara de velocidad',
@@ -24,7 +26,59 @@ const TRAFFIC_ALERT_LABELS = {
   flooded_street: '🌊 Calle inundada',
 };
 
-export default function NavigationHud({
+const LiveSpeedingBanner = memo(function LiveSpeedingBanner({
+  gpsActive,
+  activeSpeedLimit,
+  fallbackSpeed = 0,
+}) {
+  const livePos = useLiveGpsPosition();
+  const speedKmh = livePos?.speedKmh ?? fallbackSpeed;
+  const isSpeeding = gpsActive && activeSpeedLimit > 0 && speedKmh > activeSpeedLimit;
+  if (!isSpeeding) return null;
+
+  return (
+    <div className="hud-speeding-alert" role="alert">
+      <OctagonAlert size={22} />
+      <div>
+        <strong>¡Exceso de velocidad! ({speedKmh} km/h)</strong>
+        <span>Reduce la velocidad al límite permitido de {activeSpeedLimit} km/h</span>
+      </div>
+    </div>
+  );
+});
+
+const LiveSpeedometer = memo(function LiveSpeedometer({
+  gpsActive,
+  activeSpeedLimit,
+  fallbackSpeed = 0,
+}) {
+  const livePos = useLiveGpsPosition();
+  const speedKmh = livePos?.speedKmh ?? fallbackSpeed;
+  const isSpeeding = gpsActive && activeSpeedLimit > 0 && speedKmh > activeSpeedLimit;
+
+  return (
+    <div className="hud-speed-cluster">
+      <div
+        className={`hud-speedometer ${gpsActive ? 'active' : ''} ${isSpeeding ? 'speeding' : ''}`}
+        title={gpsActive ? 'Velocidad GPS en vivo' : 'GPS en espera'}
+      >
+        <div className="hud-speed-ring" aria-hidden="true" />
+        <div className="hud-speed-core">
+          <div className="speed-value">{speedKmh}</div>
+          <div className="speed-unit">km/h</div>
+        </div>
+
+        {activeSpeedLimit > 0 && (
+          <div className="speed-limit-sign" title={`Límite máximo: ${activeSpeedLimit} km/h`}>
+            <span className="sign-num">{activeSpeedLimit}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+function NavigationHud({
   gpsActive,
   userPosition,
   radarAlert,
@@ -39,8 +93,7 @@ export default function NavigationHud({
   onStartTrip,
   onStopTrip,
 }) {
-  const speedKmh = userPosition?.speedKmh ?? 0;
-  const isSpeeding = gpsActive && activeSpeedLimit > 0 && speedKmh > activeSpeedLimit;
+  const fallbackSpeed = userPosition?.speedKmh ?? 0;
   const showControlCard = Boolean(radarAlert);
   const isUrgentControl = Boolean(radarAlert && radarAlert.distanceMeters <= 300);
   const proximityPct = radarAlert
@@ -49,16 +102,12 @@ export default function NavigationHud({
 
   return (
     <div className="hud-container">
-      {/* Aviso cuando superas el límite permitido */}
-      {isSpeeding && (
-        <div className="hud-speeding-alert" role="alert">
-          <OctagonAlert size={22} />
-          <div>
-            <strong>¡Exceso de velocidad! ({speedKmh} km/h)</strong>
-            <span>Reduce la velocidad al límite permitido de {activeSpeedLimit} km/h</span>
-          </div>
-        </div>
-      )}
+      {/* Aviso cuando superas el límite permitido (suscrito directo al GPS sin re-renderizar App) */}
+      <LiveSpeedingBanner
+        gpsActive={gpsActive}
+        activeSpeedLimit={activeSpeedLimit}
+        fallbackSpeed={fallbackSpeed}
+      />
 
       {/* Alerta inteligente de cámara de velocidad / semáforo / punto de control */}
       {showControlCard && (
@@ -147,24 +196,13 @@ export default function NavigationHud({
       )}
 
       {/* Velocímetro circular estilo Waze + Señal de límite superpuesta */}
-      <div className="hud-speed-cluster">
-        <div
-          className={`hud-speedometer ${gpsActive ? 'active' : ''} ${isSpeeding ? 'speeding' : ''}`}
-          title={gpsActive ? 'Velocidad GPS en vivo' : 'GPS en espera'}
-        >
-          <div className="hud-speed-ring" aria-hidden="true" />
-          <div className="hud-speed-core">
-            <div className="speed-value">{speedKmh}</div>
-            <div className="speed-unit">km/h</div>
-          </div>
-
-          {activeSpeedLimit > 0 && (
-            <div className="speed-limit-sign" title={`Límite máximo: ${activeSpeedLimit} km/h`}>
-              <span className="sign-num">{activeSpeedLimit}</span>
-            </div>
-          )}
-        </div>
-      </div>
+      <LiveSpeedometer
+        gpsActive={gpsActive}
+        activeSpeedLimit={activeSpeedLimit}
+        fallbackSpeed={fallbackSpeed}
+      />
     </div>
   );
 }
+
+export default memo(NavigationHud);

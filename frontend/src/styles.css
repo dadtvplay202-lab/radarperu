@@ -4441,8 +4441,48 @@ body,
   pointer-events: none !important;
 }
 
-.radar-map.vector-active.leaflet-container {
+.radar-map.vector-active.leaflet-container,
+.radar-map.vector-active.maplibregl-map {
   background: #e8e5d8;
+}
+
+.radar-map.maplibregl-map .maplibregl-ctrl-attrib {
+  display: none !important;
+}
+
+.rp-ml-marker {
+  cursor: pointer;
+  line-height: 1;
+}
+
+.rp-ml-marker.radar-cluster {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.maplibregl-popup {
+  z-index: 60 !important;
+}
+
+.maplibregl-popup-content {
+  border-radius: 14px !important;
+  padding: 12px 14px !important;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.28) !important;
+  color: #0f172a;
+}
+
+.maplibregl-popup-close-button {
+  font-size: 18px;
+  padding: 2px 7px;
+  color: #475569;
+}
+
+.maplibregl-popup-content .radar-popup a.btn-confirm-popup,
+.maplibregl-popup-content .radar-popup a.btn-photo-popup {
+  color: #ffffff !important;
 }
 
 .leaflet-control-attribution {

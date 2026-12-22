@@ -96,6 +96,7 @@ import {
 } from './services/navigation';
 import { describeSearchHint, fetchNearbyOsmPlaces, searchPlacesPeru } from './services/geocoder';
 import { resolveTollAssistance } from './services/tollConcessions';
+import { publishGpsPosition } from './services/gpsStore';
 import {
   addRecentPlace,
   addVisitToTimeline,
@@ -747,6 +748,7 @@ export default function App() {
     const res = await requestGpsPermission();
     setPermStatuses((prev) => ({ ...prev, gps: res.status }));
     if (res.coords) {
+      publishGpsPosition(res.coords);
       setUserPosition(res.coords);
     }
     setPermBusyKey('');
@@ -987,6 +989,7 @@ export default function App() {
     setPermBusyKey('all');
     const gpsRes = await requestGpsPermission();
     if (gpsRes.coords) {
+      publishGpsPosition(gpsRes.coords);
       setUserPosition(gpsRes.coords);
     }
     const camStatus = await requestCameraPermission();
@@ -1696,6 +1699,10 @@ export default function App() {
   }, [gpsActive, userPosition, drivingMode, showToast]);
 
   const lastGpsUpdateAtRef = useRef(0);
+  const lastAppGpsSyncRef = useRef({ at: 0, lat: null, lng: null, wasSpeeding: false });
+  const activeSpeedLimitRef = useRef(0);
+  activeSpeedLimitRef.current = activeSpeedLimit;
+
   const processGpsReading = useCallback(
     ({ lat, lng, accuracy = 25, speedMs = 0, rawHeading = null }) => {
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
@@ -1707,7 +1714,7 @@ export default function App() {
         return;
       }
 
-      // Evitar doble renderizado por segundo si llegan lecturas del WebView y servicio nativo a la vez
+      // Evitar doble actualización por segundo si llegan lecturas del WebView y servicio nativo a la vez
       if (prev && now - lastGpsUpdateAtRef.current < 900) {
         return;
       }
@@ -1739,7 +1746,30 @@ export default function App() {
         label: 'Mi ubicación GPS',
       };
       lastGpsPointRef.current = coords;
-      setUserPosition(coords);
+
+      // 1. Publicar de inmediato al store aislado: actualiza SOLO el velocímetro y el auto en el mapa (0 re-render de App.jsx)
+      publishGpsPosition(coords);
+
+      // 2. Sincronizar estado global de App.jsx solo cuando hay cambio significativo (primera lectura, >= 18 m,
+      //    cruce de límite de velocidad, o cada 3.5 s en marcha / 6 s detenido) para evitar re-renderizar toda la app cada segundo.
+      const sync = lastAppGpsSyncRef.current;
+      const limitNow = activeSpeedLimitRef.current || 0;
+      const isSpeedingNow = limitNow > 0 && speedKmh > limitNow;
+      const distFromSync =
+        sync.lat !== null && sync.lng !== null
+          ? haversineMeters(sync.lat, sync.lng, lat, lng)
+          : Infinity;
+      const minIntervalMs = speedKmh >= 3 ? 3500 : 6000;
+      const shouldSyncApp =
+        sync.at === 0 ||
+        distFromSync >= 18 ||
+        (isSpeedingNow && !sync.wasSpeeding) ||
+        now - sync.at >= minIntervalMs;
+
+      if (shouldSyncApp) {
+        lastAppGpsSyncRef.current = { at: now, lat, lng, wasSpeeding: isSpeedingNow };
+        setUserPosition(coords);
+      }
       if (!origin) {
         setOrigin(coords);
         setOriginQuery('Mi ubicación GPS');
@@ -2021,6 +2051,7 @@ export default function App() {
     const gpsRes = await requestGpsPermission();
     if (gpsRes.coords) {
       const current = { ...gpsRes.coords, label: 'Mi ubicación actual' };
+      publishGpsPosition(current);
       setUserPosition(current);
       setPermStatuses((prev) => ({ ...prev, gps: 'granted' }));
       return current;

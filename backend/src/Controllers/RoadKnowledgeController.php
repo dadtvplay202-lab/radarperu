@@ -440,9 +440,32 @@ final class RoadKnowledgeController
             'los' => true, 'el' => true, 'lima' => true, 'peru' => true, 'callao' => true,
             'cruce' => true, 'esquina' => true, 'interseccion' => true,
         ];
+        $streetPrefixes = [
+            'calle' => 'calle', 'ca' => 'calle',
+            'av' => 'avenida', 'avda' => 'avenida', 'avenida' => 'avenida',
+            'jr' => 'jiron', 'jiron' => 'jiron',
+            'psje' => 'pasaje', 'pasaje' => 'pasaje',
+        ];
         $tokens = [];
-        foreach ($parts as $p) {
-            if ($p === '' || isset($stop[$p]) || mb_strlen($p) < 3) {
+        $count = count($parts);
+        for ($i = 0; $i < $count; $i++) {
+            $p = $parts[$i];
+            if ($p === '') {
+                continue;
+            }
+            // Conservar calles numeradas o de letra corta como unidad (ej. "calle 18", "calle 3", "avenida b")
+            if (isset($streetPrefixes[$p]) && $i + 1 < $count) {
+                $next = $parts[$i + 1];
+                if ($next !== '' && (preg_match('/^\d{1,4}[a-z]?$/', $next) === 1 || mb_strlen($next) === 1)) {
+                    $tokens[] = $streetPrefixes[$p] . ' ' . $next;
+                    $i++;
+                    continue;
+                }
+            }
+            if (isset($stop[$p])) {
+                continue;
+            }
+            if (mb_strlen($p) < 3 && preg_match('/^\d{1,4}[a-z]?$/', $p) !== 1) {
                 continue;
             }
             $tokens[] = $p;
@@ -466,6 +489,13 @@ final class RoadKnowledgeController
                 $conds[] = "({$alias}.street_name LIKE {$key} OR {$alias}.street_name LIKE :{$prefix}m{$i})";
                 $params[$key] = '%panamericana%';
                 $params[':' . $prefix . 'm' . $i] = '%alfredo mendiola%';
+            } elseif (preg_match('/^(calle|avenida|jiron|pasaje)\s+(\d{1,4}[a-z]?|[a-z])$/', $tok) === 1) {
+                // Evitar que "calle 2" se confunda con "calle 25" o "calle 18" con "calle 180"
+                $keyEnd = ':' . $prefix . 'e' . $i;
+                $keySp = ':' . $prefix . 's' . $i;
+                $conds[] = "({$alias}.street_name LIKE {$keyEnd} OR {$alias}.street_name LIKE {$keySp})";
+                $params[$keyEnd] = '%' . $tok;
+                $params[$keySp] = '%' . $tok . ' %';
             } else {
                 $conds[] = "{$alias}.street_name LIKE {$key}";
                 $params[$key] = '%' . $tok . '%';

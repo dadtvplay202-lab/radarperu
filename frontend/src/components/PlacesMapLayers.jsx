@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
-import L from 'leaflet';
+import { MapLibreMarker, useMapLibre } from './MapLibreCore';
 import { haversineMeters } from '../services/navigation';
 import { fetchOsmPlacesInBounds } from '../services/geocoder';
 
@@ -17,16 +16,10 @@ const ROADSIDE_META = {
   roadside_aid: { label: 'Auxilio vial', color: '#7c3aed', badge: '🚨' },
 };
 
-function createRoadsideIcon(serviceType, draggable = false, compact = false) {
+function buildRoadsideHtml(serviceType, draggable = false, compact = false) {
   const meta = ROADSIDE_META[serviceType] || ROADSIDE_META.tow;
   const label = compact ? '' : `<b class="place-pin-price">${meta.label}</b>`;
-  return L.divIcon({
-    className: 'custom-place-icon',
-    html: `<div class="place-pin ${draggable ? 'place-pin-draggable' : ''}" style="background:${meta.color}"><span>${meta.badge}</span>${label}</div>`,
-    iconSize: [compact ? 26 : 78, compact ? 26 : 28],
-    iconAnchor: [compact ? 13 : 39, compact ? 13 : 14],
-    popupAnchor: [0, -14],
-  });
+  return `<div class="place-pin ${draggable ? 'place-pin-draggable' : ''}" style="background:${meta.color}"><span>${meta.badge}</span>${label}</div>`;
 }
 
 function buildWhatsAppHelpUrl(whatsapp, serviceName, userPosition) {
@@ -41,29 +34,17 @@ function buildWhatsAppHelpUrl(whatsapp, serviceName, userPosition) {
   return `https://wa.me/${digits}?text=${msg}`;
 }
 
-function createFuelIcon(priceRegular, draggable = false, compact = false) {
+function buildFuelHtml(priceRegular, draggable = false, compact = false) {
   const showPrice = !compact && Boolean(priceRegular);
   const priceTag = showPrice ? `<b class="place-pin-price">S/${Number(priceRegular).toFixed(2)}</b>` : '';
-  return L.divIcon({
-    className: 'custom-place-icon',
-    html: `<div class="place-pin place-pin-fuel ${draggable ? 'place-pin-draggable' : ''}"><span>⛽</span>${priceTag}</div>`,
-    iconSize: [showPrice ? 68 : 26, compact ? 26 : 28],
-    iconAnchor: [showPrice ? 34 : 13, compact ? 13 : 14],
-    popupAnchor: [0, -14],
-  });
+  return `<div class="place-pin place-pin-fuel ${draggable ? 'place-pin-draggable' : ''}"><span>⛽</span>${priceTag}</div>`;
 }
 
-function createParkingIcon(availability, hourlyRate, draggable = false, compact = false) {
+function buildParkingHtml(availability, hourlyRate, draggable = false, compact = false) {
   const meta = PARKING_AVAIL[availability] || PARKING_AVAIL.available;
   const showRate = !compact && Boolean(hourlyRate);
   const rateTag = showRate ? `<b class="place-pin-price">S/${Number(hourlyRate).toFixed(0)}/h</b>` : '';
-  return L.divIcon({
-    className: 'custom-place-icon',
-    html: `<div class="place-pin place-pin-parking ${draggable ? 'place-pin-draggable' : ''}" style="background:${meta.color}"><span>🅿️</span>${rateTag}</div>`,
-    iconSize: [showRate ? 62 : 26, compact ? 26 : 28],
-    iconAnchor: [showRate ? 31 : 13, compact ? 13 : 14],
-    popupAnchor: [0, -14],
-  });
+  return `<div class="place-pin place-pin-parking ${draggable ? 'place-pin-draggable' : ''}" style="background:${meta.color}"><span>🅿️</span>${rateTag}</div>`;
 }
 
 function FuelStationMarker({
@@ -125,36 +106,30 @@ function FuelStationMarker({
   ].filter((f) => f.value !== null && f.value !== undefined && Number(f.value) > 0);
 
   const canDrag = Boolean(repositionMode && !station.isOsm && onMovePlace);
-  const icon = useMemo(
-    () => createFuelIcon(station.price_regular, canDrag, compact),
+  const html = useMemo(
+    () => buildFuelHtml(station.price_regular, canDrag, compact),
     [station.price_regular, canDrag, compact]
   );
 
   return (
-    <Marker
-      key={`fuel-m-${station.id}-${canDrag ? 'drag' : 'fix'}`}
-      position={[Number(station.latitude), Number(station.longitude)]}
-      icon={icon}
+    <MapLibreMarker
+      lat={Number(station.latitude)}
+      lng={Number(station.longitude)}
+      className="custom-place-icon"
+      html={html}
       draggable={canDrag}
-      eventHandlers={
-        canDrag
-          ? {
-              dragend(e) {
-                const pos = e.target.getLatLng();
-                onMovePlace('fuel', station.id, pos.lat, pos.lng);
-              },
-            }
-          : undefined
+      zIndex={canDrag ? 41 : 18}
+      onDragEnd={
+        canDrag ? (lat, lng) => onMovePlace('fuel', station.id, lat, lng) : undefined
       }
+      popupMaxWidth="280px"
     >
-      <Popup minWidth={250}>
-        <div
-          className="radar-popup"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
-          }}
-        >
+      <div
+        className="radar-popup"
+        onClick={(e) => {
+          e.stopPropagation();
+        }}
+      >
           <div className="popup-badges">
             <span className="popup-tag" style={{ background: '#059669' }}>
               ⛽ {station.brand || 'Grifo'}
@@ -245,7 +220,7 @@ function FuelStationMarker({
                       onClick={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                        if (e.nativeEvent) e.nativeEvent.stopPropagation();
                         setTimeout(() => setEditing(true), 0);
                       }}
                     >
@@ -260,7 +235,7 @@ function FuelStationMarker({
                         className="btn-photo-popup"
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                          if (e.nativeEvent) e.nativeEvent.stopPropagation();
                           onConfirmFuel(station.id);
                         }}
                       >
@@ -273,7 +248,7 @@ function FuelStationMarker({
                       onClick={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                        if (e.nativeEvent) e.nativeEvent.stopPropagation();
                         setTimeout(() => setEditing(true), 0);
                       }}
                     >
@@ -356,7 +331,7 @@ function FuelStationMarker({
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                    if (e.nativeEvent) e.nativeEvent.stopPropagation();
                     setTimeout(() => setEditing(false), 0);
                   }}
                 >
@@ -366,8 +341,7 @@ function FuelStationMarker({
             </form>
           )}
         </div>
-      </Popup>
-    </Marker>
+      </MapLibreMarker>
   );
 }
 
@@ -406,7 +380,7 @@ function ParkingLotMarker({
   const handleSave = async (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+    if (e.nativeEvent) e.nativeEvent.stopPropagation();
     setBusy(true);
     try {
       const payload = {
@@ -437,36 +411,30 @@ function ParkingLotMarker({
   };
 
   const canDrag = Boolean(repositionMode && !lot.isOsm && onMovePlace);
-  const icon = useMemo(
-    () => createParkingIcon(lot.availability, lot.hourly_rate, canDrag, compact),
+  const html = useMemo(
+    () => buildParkingHtml(lot.availability, lot.hourly_rate, canDrag, compact),
     [lot.availability, lot.hourly_rate, canDrag, compact]
   );
 
   return (
-    <Marker
-      key={`park-m-${lot.id}-${canDrag ? 'drag' : 'fix'}`}
-      position={[Number(lot.latitude), Number(lot.longitude)]}
-      icon={icon}
+    <MapLibreMarker
+      lat={Number(lot.latitude)}
+      lng={Number(lot.longitude)}
+      className="custom-place-icon"
+      html={html}
       draggable={canDrag}
-      eventHandlers={
-        canDrag
-          ? {
-              dragend(e) {
-                const pos = e.target.getLatLng();
-                onMovePlace('parking', lot.id, pos.lat, pos.lng);
-              },
-            }
-          : undefined
+      zIndex={canDrag ? 41 : 18}
+      onDragEnd={
+        canDrag ? (lat, lng) => onMovePlace('parking', lot.id, lat, lng) : undefined
       }
+      popupMaxWidth="280px"
     >
-      <Popup minWidth={250}>
-        <div
-          className="radar-popup"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
-          }}
-        >
+      <div
+        className="radar-popup"
+        onClick={(e) => {
+          e.stopPropagation();
+        }}
+      >
           <div className="popup-badges">
             <span className="popup-tag" style={{ background: avail.color }}>
               {avail.dot} {avail.label}
@@ -530,7 +498,7 @@ function ParkingLotMarker({
                       disabled={busy}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                        if (e.nativeEvent) e.nativeEvent.stopPropagation();
                         setAvail('available');
                       }}
                     >
@@ -542,7 +510,7 @@ function ParkingLotMarker({
                       disabled={busy}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                        if (e.nativeEvent) e.nativeEvent.stopPropagation();
                         setAvail('limited');
                       }}
                     >
@@ -554,7 +522,7 @@ function ParkingLotMarker({
                       disabled={busy}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                        if (e.nativeEvent) e.nativeEvent.stopPropagation();
                         setAvail('full');
                       }}
                     >
@@ -585,7 +553,7 @@ function ParkingLotMarker({
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                      if (e.nativeEvent) e.nativeEvent.stopPropagation();
                       setTimeout(() => setEditing(true), 0);
                     }}
                   >
@@ -682,7 +650,7 @@ function ParkingLotMarker({
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                    if (e.nativeEvent) e.nativeEvent.stopPropagation();
                     setTimeout(() => setEditing(false), 0);
                   }}
                 >
@@ -692,8 +660,7 @@ function ParkingLotMarker({
             </form>
           )}
         </div>
-      </Popup>
-    </Marker>
+      </MapLibreMarker>
   );
 }
 
@@ -728,7 +695,7 @@ function RoadsideServiceMarker({
   const handleSave = async (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+    if (e.nativeEvent) e.nativeEvent.stopPropagation();
     setSaving(true);
     try {
       const payload = {
@@ -758,36 +725,30 @@ function RoadsideServiceMarker({
   };
 
   const canDrag = Boolean(repositionMode && !service.isOsm && onMovePlace);
-  const icon = useMemo(
-    () => createRoadsideIcon(service.service_type, canDrag, compact),
+  const html = useMemo(
+    () => buildRoadsideHtml(service.service_type, canDrag, compact),
     [service.service_type, canDrag, compact]
   );
 
   return (
-    <Marker
-      key={`aid-m-${service.id}-${canDrag ? 'drag' : 'fix'}`}
-      position={[Number(service.latitude), Number(service.longitude)]}
-      icon={icon}
+    <MapLibreMarker
+      lat={Number(service.latitude)}
+      lng={Number(service.longitude)}
+      className="custom-place-icon"
+      html={html}
       draggable={canDrag}
-      eventHandlers={
-        canDrag
-          ? {
-              dragend(e) {
-                const pos = e.target.getLatLng();
-                onMovePlace('assistance', service.id, pos.lat, pos.lng);
-              },
-            }
-          : undefined
+      zIndex={canDrag ? 41 : 18}
+      onDragEnd={
+        canDrag ? (lat, lng) => onMovePlace('assistance', service.id, lat, lng) : undefined
       }
+      popupMaxWidth="290px"
     >
-      <Popup minWidth={260}>
-        <div
-          className="radar-popup"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
-          }}
-        >
+      <div
+        className="radar-popup"
+        onClick={(e) => {
+          e.stopPropagation();
+        }}
+      >
           <div className="popup-badges">
             <span className="popup-tag" style={{ background: meta.color }}>
               {meta.badge} {meta.label}
@@ -865,7 +826,7 @@ function RoadsideServiceMarker({
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                      if (e.nativeEvent) e.nativeEvent.stopPropagation();
                       setTimeout(() => setEditing(true), 0);
                     }}
                   >
@@ -878,7 +839,7 @@ function RoadsideServiceMarker({
                     className="btn-photo-popup"
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                      if (e.nativeEvent) e.nativeEvent.stopPropagation();
                       onConfirmAssistance(service.id);
                     }}
                   >
@@ -954,7 +915,7 @@ function RoadsideServiceMarker({
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (e.nativeEvent) L.DomEvent.stopPropagation(e.nativeEvent);
+                    if (e.nativeEvent) e.nativeEvent.stopPropagation();
                     setTimeout(() => setEditing(false), 0);
                   }}
                 >
@@ -964,8 +925,7 @@ function RoadsideServiceMarker({
             </form>
           )}
         </div>
-      </Popup>
-    </Marker>
+      </MapLibreMarker>
   );
 }
 
@@ -991,20 +951,25 @@ export default function PlacesMapLayers({
   onUpdateAssistance,
   onNavigateToPlace,
 }) {
-  const map = useMap();
+  const map = useMapLibre();
   const [viewState, setViewState] = useState(() => ({
-    zoom: map.getZoom(),
-    bounds: map.getBounds(),
+    zoom: map ? map.getZoom() + 1 : 13,
+    bounds: map ? map.getBounds() : null,
   }));
 
-  useMapEvents({
-    zoomend() {
-      setViewState({ zoom: map.getZoom(), bounds: map.getBounds() });
-    },
-    moveend() {
-      setViewState({ zoom: map.getZoom(), bounds: map.getBounds() });
-    },
-  });
+  useEffect(() => {
+    if (!map) return undefined;
+    const sync = () => {
+      setViewState({ zoom: map.getZoom() + 1, bounds: map.getBounds() });
+    };
+    sync();
+    map.on('zoomend', sync);
+    map.on('moveend', sync);
+    return () => {
+      map.off('zoomend', sync);
+      map.off('moveend', sync);
+    };
+  }, [map]);
 
   const { zoom, bounds } = viewState;
   const compact = zoom < 14;
@@ -1139,11 +1104,21 @@ export default function PlacesMapLayers({
           ) <= 5000
       );
     }
-    const padded = bounds ? bounds.pad(0.15) : null;
+    if (!bounds) return items;
+    const south = bounds.getSouth();
+    const north = bounds.getNorth();
+    const west = bounds.getWest();
+    const east = bounds.getEast();
+    const latPad = (north - south) * 0.15;
+    const lngPad = (east - west) * 0.15;
+    const minLat = south - latPad;
+    const maxLat = north + latPad;
+    const minLng = west - lngPad;
+    const maxLng = east + lngPad;
     return items.filter((it) => {
       const lat = Number(it.latitude);
       const lng = Number(it.longitude);
-      if (padded && !padded.contains([lat, lng])) return false;
+      if (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng) return false;
       return true;
     });
   };

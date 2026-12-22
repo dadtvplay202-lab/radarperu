@@ -1,28 +1,31 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Circle,
-  MapContainer,
-  Marker,
-  Polyline,
-  Popup,
-  TileLayer,
-  useMap,
-  useMapEvents,
-} from 'react-leaflet';
-import L from 'leaflet';
-import 'leaflet-rotate';
+  LngLatBounds,
+  Map as MapLibreMap,
+  Popup as MapLibrePopup,
+} from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import { API_BASE } from '../services/api';
 import {
   bearingDegrees,
   computePolylineLengthMeters,
   formatDistance,
   formatDuration,
-  sliceRemainingPolyline,
+  snapToPolyline,
 } from '../services/navigation';
 import { getTomTomTrafficConfig } from '../services/trafficTomTom';
 import { resolveTollAssistance } from '../services/tollConcessions';
+import { useLiveGpsPosition } from '../services/gpsStore';
+import {
+  MapLibreContext,
+  MapLibreMarker,
+  VECTOR_STYLE_URL,
+  createCircleGeoJson,
+  ensureMapLibreTrafficLayer,
+  ensureMapLibreWorkerUrl,
+  tuneMapLibreLabelLayers,
+} from './MapLibreCore';
 import PlacesMapLayers from './PlacesMapLayers';
-import VectorBasemapLayer from './VectorBasemapLayer';
 
 const RADAR_META = {
   speed_camera: { label: 'Cámara fija', color: '#ef4444', badge: '📷' },
@@ -35,6 +38,70 @@ const RADAR_META = {
   speed_bump: { label: 'Rompemuelles / Bache', color: '#d97706', badge: '〰️' },
   traffic_light: { label: 'Semáforo', color: '#16a34a', badge: '🚦' },
 };
+
+const VERIFICATION_META = {
+  verified: { label: 'Verificado', className: 'badge-verified' },
+  pending: { label: 'Reportado', className: 'badge-pending' },
+  removed: { label: 'Retirado', className: 'badge-removed' },
+};
+
+const TRAFFIC_META = {
+  accident: { label: 'Accidente', color: '#dc2626', badge: '💥' },
+  broken_vehicle: { label: 'Vehículo averiado', color: '#d97706', badge: '🔧' },
+  congestion: { label: 'Congestión', color: '#ea580c', badge: '🚗' },
+  construction: { label: 'Obras en la pista', color: '#ca8a04', badge: '🚧' },
+  road_closed: { label: 'Calle cerrada', color: '#991b1b', badge: '⛔' },
+  detour: { label: 'Desvío temporal', color: '#7c3aed', badge: '↪️' },
+  weather: { label: 'Clima adverso', color: '#0284c7', badge: '🌧️' },
+  flooded_street: { label: 'Calle inundada', color: '#0369a1', badge: '🌊' },
+};
+
+const USER_PAN_RECENTER_MS = 10000;
+
+function formatLastSeen(value) {
+  if (!value) return 'Hoy';
+  const date = new Date(String(value).replace(' ', 'T'));
+  if (Number.isNaN(date.getTime())) return 'Hoy';
+  const diffDays = Math.max(0, Math.floor((Date.now() - date.getTime()) / 86400000));
+  if (diffDays === 0) return 'Hoy';
+  if (diffDays === 1) return 'Ayer';
+  return `Hace ${diffDays} días`;
+}
+
+function getRadarSizeTier(leafletZoom) {
+  if (leafletZoom >= 16) return 'lg';
+  if (leafletZoom >= 13) return 'md';
+  return 'sm';
+}
+
+function radarPinHtml({ color, badge }, tier = 'md', draggable = false) {
+  return `<div class="radar-pin radar-pin-${tier} ${draggable ? 'radar-pin-draggable' : ''}" style="background:${color}"><span>${badge}</span></div>`;
+}
+
+function trafficPinHtml(category, tier = 'sm', draggable = false) {
+  const meta = TRAFFIC_META[category] || TRAFFIC_META.congestion;
+  return `<div class="radar-pin traffic-pin traffic-pin-${tier} ${draggable ? 'radar-pin-draggable' : ''}" style="background:${meta.color}"><span>${meta.badge}</span></div>`;
+}
+
+function userCarHtml(angleDeg = 0) {
+  const bucket = Number.isFinite(angleDeg)
+    ? (((Math.round(angleDeg / 5) * 5) % 360) + 360) % 360
+    : 0;
+  return `<div class="gps-car-wrap" style="transform: rotate(${bucket}deg)">
+    <div class="gps-pulse"></div>
+    <svg viewBox="0 0 40 40" width="34" height="34" class="gps-car-svg" aria-hidden="true">
+      <rect x="10" y="4" width="20" height="32" rx="7" fill="#2563eb" stroke="#ffffff" stroke-width="2.4"/>
+      <rect x="13" y="9" width="14" height="8" rx="2.5" fill="#bae6fd"/>
+      <rect x="14" y="24" width="12" height="5" rx="2" fill="#93c5fd"/>
+      <rect x="12" y="3.5" width="4" height="2" rx="1" fill="#fde047"/>
+      <rect x="24" y="3.5" width="4" height="2" rx="1" fill="#fde047"/>
+    </svg>
+  </div>`;
+}
+
+const USER_GPS_HTML = '<div class="gps-dot"><div class="gps-pulse"></div></div>';
+const ORIGIN_HTML = '<div class="origin-pin">A</div>';
+const DEST_HTML = '<div class="dest-pin">🏁</div>';
 
 function TollRates({ description, radar }) {
   const lines = String(description || '')
@@ -65,300 +132,377 @@ function TollRates({ description, radar }) {
             ))}
           </ul>
         ) : (
-          <span className="toll-rates-empty">Tarifa oficial por confirmar</span>
+          <p className="popup-desc" style={{ margin: '4px 0 0' }}>
+            Tarifa referencial según eje/categoría vehicular.
+          </p>
         )}
       </div>
-      <div
-        className="toll-rates"
-        style={{
-          marginTop: 8,
-          background: '#fef2f2',
-          borderColor: '#fecaca',
-        }}
-      >
-        <strong style={{ color: '#b91c1c' }}>
-          🚨 {concession.freeTow ? 'Grúa / Auxilio vial gratis 24h' : 'Emergencia vial 24h'}
-        </strong>
-        <div style={{ fontSize: 12, color: '#374151', marginTop: 2 }}>{concession.name}</div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-          {concession.phones.map((p) => (
+      {concession && (
+        <div className="toll-concession-aid">
+          <strong>🚨 Auxilio vial 24 h ({concession.concessionaire})</strong>
+          <p className="popup-desc" style={{ margin: '3px 0 6px' }}>
+            {concession.services}
+          </p>
+          <div className="popup-actions" style={{ gap: 6, flexWrap: 'wrap' }}>
             <a
-              key={p.tel}
-              href={`tel:${p.tel}`}
+              href={`tel:${concession.phone.replace(/[^\d+]/g, '')}`}
               className="btn-confirm-popup"
-              style={{
-                textDecoration: 'none',
-                background: '#dc2626',
-                color: '#fff',
-                fontSize: 12,
-                padding: '4px 8px',
-              }}
+              style={{ textDecoration: 'none' }}
             >
-              📞 {p.label}
+              📞 {concession.phone}
             </a>
-          ))}
-          {concession.whatsapp && (
-            <a
-              href={`https://wa.me/${concession.whatsapp}?text=${encodeURIComponent(
-                `Hola ${concession.name}, necesito auxilio vial / grúa cerca de ${radar?.title || 'la vía'}.`
-              )}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn-photo-popup"
-              style={{
-                textDecoration: 'none',
-                background: '#16a34a',
-                color: '#fff',
-                fontSize: 12,
-                padding: '4px 8px',
-              }}
-            >
-              💬 WhatsApp
-            </a>
-          )}
+            {concession.whatsapp && (
+              <a
+                href={`https://wa.me/${concession.whatsapp}?text=${encodeURIComponent(
+                  `Hola ${concession.concessionaire}, necesito auxilio vial / grúa cerca de ${radar?.title || 'este peaje'}.`
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-photo-popup"
+                style={{ textDecoration: 'none' }}
+              >
+                💬 WhatsApp
+              </a>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </>
   );
 }
 
-const VERIFICATION_META = {
-  verified: { label: '✅ Verificada', className: 'badge-verified' },
-  pending: { label: '⏳ Pendiente', className: 'badge-pending' },
-  removed: { label: '🚫 Retirada', className: 'badge-removed' },
-};
+function toLngLatCoords(polyline) {
+  if (!Array.isArray(polyline)) return [];
+  const out = [];
+  for (let i = 0; i < polyline.length; i++) {
+    const pt = polyline[i];
+    if (Array.isArray(pt) && pt.length >= 2) {
+      const lat = Number(pt[0]);
+      const lng = Number(pt[1]);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        out.push([lng, lat]);
+      }
+    }
+  }
+  return out;
+}
 
-const lastSeenFormatter = new Intl.DateTimeFormat('es-PE', {
-  day: '2-digit',
-  month: 'short',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-});
-
-function formatLastSeen(dateStr) {
-  if (!dateStr) return 'Sin registro';
+function ensureRouteAndGpsLayers(glMap) {
+  if (!glMap || !glMap.getStyle()?.layers?.length) return false;
   try {
-    return lastSeenFormatter.format(new Date(dateStr.replace(' ', 'T')));
+    const layers = glMap.getStyle()?.layers || [];
+    const firstSymbol = layers.find((l) => l.type === 'symbol')?.id;
+    const emptyFc = { type: 'FeatureCollection', features: [] };
+
+    if (!glMap.getSource('gps-accuracy-source')) {
+      glMap.addSource('gps-accuracy-source', { type: 'geojson', data: emptyFc });
+      glMap.addLayer(
+        {
+          id: 'gps-accuracy-fill',
+          type: 'fill',
+          source: 'gps-accuracy-source',
+          paint: { 'fill-color': '#38bdf8', 'fill-opacity': 0.14 },
+        },
+        firstSymbol
+      );
+      glMap.addLayer(
+        {
+          id: 'gps-accuracy-line',
+          type: 'line',
+          source: 'gps-accuracy-source',
+          paint: { 'line-color': '#38bdf8', 'line-width': 1 },
+        },
+        firstSymbol
+      );
+    }
+
+    if (!glMap.getSource('route-alt-source')) {
+      glMap.addSource('route-alt-source', { type: 'geojson', data: emptyFc });
+      glMap.addLayer(
+        {
+          id: 'route-alt-outline',
+          type: 'line',
+          source: 'route-alt-source',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#334155', 'line-width': 9, 'line-opacity': 0.9 },
+        },
+        firstSymbol
+      );
+      glMap.addLayer(
+        {
+          id: 'route-alt-fill',
+          type: 'line',
+          source: 'route-alt-source',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#93c5fd', 'line-width': 5.5, 'line-opacity': 0.95 },
+        },
+        firstSymbol
+      );
+    }
+
+    if (!glMap.getSource('route-active-source')) {
+      glMap.addSource('route-active-source', { type: 'geojson', data: emptyFc });
+      glMap.addLayer(
+        {
+          id: 'route-active-outline',
+          type: 'line',
+          source: 'route-active-source',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#1e3a8a', 'line-width': 7.5, 'line-opacity': 0.88 },
+        },
+        firstSymbol
+      );
+      glMap.addLayer(
+        {
+          id: 'route-active-main',
+          type: 'line',
+          source: 'route-active-source',
+          filter: ['!=', ['get', 'travelMode'], 'walking'],
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#3b82f6', 'line-width': 4.8, 'line-opacity': 0.96 },
+        },
+        firstSymbol
+      );
+      glMap.addLayer(
+        {
+          id: 'route-active-walking',
+          type: 'line',
+          source: 'route-active-source',
+          filter: ['==', ['get', 'travelMode'], 'walking'],
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': '#0ea5e9',
+            'line-width': 4.8,
+            'line-opacity': 0.96,
+            'line-dasharray': [1.2, 2],
+          },
+        },
+        firstSymbol
+      );
+    }
+
+    if (!glMap.getSource('route-traffic-source')) {
+      glMap.addSource('route-traffic-source', { type: 'geojson', data: emptyFc });
+      glMap.addLayer(
+        {
+          id: 'route-traffic-lines',
+          type: 'line',
+          source: 'route-traffic-source',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': ['get', 'color'],
+            'line-width': 5.2,
+            'line-opacity': 1,
+          },
+        },
+        firstSymbol
+      );
+    }
+    return true;
   } catch {
-    return dateStr;
+    return false;
   }
 }
 
-function getRadarSizeTier(zoom) {
-  if (zoom >= 15) return 'lg';
-  if (zoom >= 13) return 'md';
-  return 'sm';
-}
-
-const PIN_DIMS = {
-  sm: { size: 16, anchor: 8, popup: -8 },
-  md: { size: 21, anchor: 10.5, popup: -10 },
-  lg: { size: 26, anchor: 13, popup: -13 },
-};
-
-function createRadarIcon({ color, badge }, draggable = false, tier = 'md') {
-  const { size, anchor, popup } = PIN_DIMS[tier] || PIN_DIMS.md;
-  return L.divIcon({
-    className: 'custom-radar-icon',
-    html: `<div class="radar-pin radar-pin-${tier} ${draggable ? 'radar-pin-draggable' : ''}" style="background:${color}"><span>${badge}</span></div>`,
-    iconSize: [size, size],
-    iconAnchor: [anchor, anchor],
-    popupAnchor: [0, popup],
+function RadarMarkers({
+  map,
+  radars,
+  repositionMode,
+  onMoveRadar,
+  onConfirmRadar,
+  onUploadRadarPhoto,
+  onReportRemovedRadar,
+}) {
+  const [viewport, setViewport] = useState(() => {
+    if (!map) return { bounds: null, zoom: 13 };
+    return { bounds: map.getBounds(), zoom: map.getZoom() + 1 };
   });
-}
-
-const radarIcons = Object.fromEntries(
-  Object.entries(RADAR_META).map(([type, meta]) => [
-    type,
-    {
-      sm: createRadarIcon(meta, false, 'sm'),
-      md: createRadarIcon(meta, false, 'md'),
-      lg: createRadarIcon(meta, false, 'lg'),
-      draggable: createRadarIcon(meta, true, 'lg'),
-    },
-  ])
-);
-
-function RadarMarkers({ radars, repositionMode, renderRadar }) {
-  const map = useMap();
-  const [viewport, setViewport] = useState(() => ({
-    bounds: map.getBounds().pad(0.15),
-    zoom: map.getZoom(),
-  }));
 
   useEffect(() => {
-    function updateViewport() {
-      setViewport({ bounds: map.getBounds().pad(0.15), zoom: map.getZoom() });
-    }
-
-    map.on('moveend resize', updateViewport);
-    return () => map.off('moveend resize', updateViewport);
+    if (!map) return undefined;
+    const updateViewport = () => {
+      setViewport({ bounds: map.getBounds(), zoom: map.getZoom() + 1 });
+    };
+    updateViewport();
+    map.on('moveend', updateViewport);
+    map.on('resize', updateViewport);
+    return () => {
+      map.off('moveend', updateViewport);
+      map.off('resize', updateViewport);
+    };
   }, [map]);
 
   const groups = useMemo(() => {
+    if (!map || !viewport.bounds) return [];
+    const bounds = viewport.bounds;
+    const south = bounds.getSouth();
+    const north = bounds.getNorth();
+    const west = bounds.getWest();
+    const east = bounds.getEast();
+    const latPad = (north - south) * 0.15;
+    const lngPad = (east - west) * 0.15;
+    const minLat = south - latPad;
+    const maxLat = north + latPad;
+    const minLng = west - lngPad;
+    const maxLng = east + lngPad;
+
     const cells = new Map();
     const shouldGroup = viewport.zoom < 12 && !repositionMode;
+
     for (const radar of radars) {
       const lat = Number(radar.latitude);
       const lng = Number(radar.longitude);
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-      const position = L.latLng(lat, lng);
-      if (!viewport.bounds.contains(position)) continue;
+      if (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng) continue;
 
       if (!shouldGroup) {
-        cells.set(`radar:${radar.id}`, [{ radar, position }]);
+        cells.set(`radar:${radar.id}`, [{ radar, lat, lng }]);
         continue;
       }
-      const point = map.project(position, viewport.zoom);
-      const key = `${Math.floor(point.x / 36)}:${Math.floor(point.y / 36)}`;
+      const pt = map.project([lng, lat]);
+      const key = `${Math.floor(pt.x / 36)}:${Math.floor(pt.y / 36)}`;
       if (!cells.has(key)) cells.set(key, []);
-      cells.get(key).push({ radar, position });
+      cells.get(key).push({ radar, lat, lng });
     }
 
     return Array.from(cells, ([key, markers]) => {
-      const first = markers[0];
-      if (markers.length === 1) return first;
-      const { lat, lng } = L.latLngBounds(markers.map(({ position }) => position)).getCenter();
+      if (markers.length === 1) return { key, ...markers[0] };
+      let sumLat = 0;
+      let sumLng = 0;
+      for (const m of markers) {
+        sumLat += m.lat;
+        sumLng += m.lng;
+      }
       return {
         key,
-        position: [lat, lng],
-        icon: L.divIcon({
-          className: 'radar-cluster',
-          html: String(markers.length),
-          iconSize: [24, 24],
-        }),
-        title: `${markers.length} puntos. Acercar mapa`,
+        cluster: true,
+        count: markers.length,
+        lat: sumLat / markers.length,
+        lng: sumLng / markers.length,
       };
     });
   }, [map, radars, repositionMode, viewport]);
 
   const sizeTier = getRadarSizeTier(viewport.zoom);
 
-  return groups.map(({ key, radar, position, icon, title }) => radar
-    ? renderRadar(radar, position, sizeTier)
-    : (
-      <Marker
-        key={key}
-        position={position}
-        icon={icon}
-        title={title}
-        alt={title}
-        eventHandlers={{ click: () => map.setView(position, Math.min(12, viewport.zoom + 2)) }}
-      />
-    ));
-}
+  return groups.map((item) => {
+    if (item.cluster) {
+      return (
+        <MapLibreMarker
+          key={item.key}
+          lat={item.lat}
+          lng={item.lng}
+          className="radar-cluster"
+          html={String(item.count)}
+          title={`${item.count} puntos. Acercar mapa`}
+          zIndex={15}
+          onClick={() => {
+            map?.easeTo({
+              center: [item.lng, item.lat],
+              zoom: Math.min(11, map.getZoom() + 2),
+              duration: 300,
+            });
+          }}
+        />
+      );
+    }
 
-const userGpsIcon = L.divIcon({
-  className: 'custom-gps-icon',
-  html: `<div class="gps-dot"><div class="gps-pulse"></div></div>`,
-  iconSize: [24, 24],
-  iconAnchor: [12, 12],
-});
+    const { radar, lat, lng } = item;
+    const meta = RADAR_META[radar.type] || RADAR_META.speed_camera;
+    const vMeta = VERIFICATION_META[radar.verification_status] || VERIFICATION_META.pending;
 
-const USER_CAR_ICON_CACHE = new Map();
+    return (
+      <MapLibreMarker
+        key={`radar-${radar.id}`}
+        lat={lat}
+        lng={lng}
+        className="custom-radar-icon"
+        html={radarPinHtml(meta, repositionMode ? 'lg' : sizeTier, repositionMode)}
+        draggable={Boolean(repositionMode)}
+        zIndex={repositionMode ? 40 : 20}
+        onDragEnd={
+          repositionMode
+            ? (newLat, newLng) => onMoveRadar?.(radar.id, newLat, newLng)
+            : undefined
+        }
+      >
+        <div className="radar-popup">
+          <div className="popup-badges">
+            <span className="popup-tag" style={{ background: meta.color }}>
+              {meta.label}
+            </span>
+            <span className={`popup-verify ${vMeta.className}`}>{vMeta.label}</span>
+          </div>
+          <h4>{radar.title}</h4>
+          {radar.road_name && <p className="popup-road">{radar.road_name}</p>}
+          {radar.speed_limit_kmh && (
+            <p className="popup-limit">Límite: {radar.speed_limit_kmh} km/h</p>
+          )}
+          {radar.type === 'toll_booth' ? (
+            <TollRates description={radar.description} radar={radar} />
+          ) : (
+            radar.description && <p className="popup-desc">{radar.description}</p>
+          )}
 
-function createUserCarIcon(angleDeg = 0) {
-  const bucket = Number.isFinite(angleDeg) ? ((Math.round(angleDeg / 5) * 5) % 360 + 360) % 360 : 0;
-  const cached = USER_CAR_ICON_CACHE.get(bucket);
-  if (cached) return cached;
-  const icon = L.divIcon({
-    className: 'custom-gps-icon',
-    html: `<div class="gps-car-wrap" style="transform: rotate(${bucket}deg)">
-      <div class="gps-pulse"></div>
-      <svg viewBox="0 0 40 40" width="34" height="34" class="gps-car-svg" aria-hidden="true">
-        <rect x="10" y="4" width="20" height="32" rx="7" fill="#2563eb" stroke="#ffffff" stroke-width="2.4"/>
-        <rect x="13" y="9" width="14" height="8" rx="2.5" fill="#bae6fd"/>
-        <rect x="14" y="24" width="12" height="5" rx="2" fill="#93c5fd"/>
-        <rect x="12" y="3.5" width="4" height="2" rx="1" fill="#fde047"/>
-        <rect x="24" y="3.5" width="4" height="2" rx="1" fill="#fde047"/>
-      </svg>
-    </div>`,
-    iconSize: [38, 38],
-    iconAnchor: [19, 19],
+          <div className="popup-reliability">
+            <span>🕒 Último avistamiento: {formatLastSeen(radar.last_seen_at || radar.created_at)}</span>
+            <span>👍 {radar.confirmations ?? 1} usuarios la confirmaron</span>
+          </div>
+
+          {radar.photo_url && (
+            <a href={radar.photo_url} target="_blank" rel="noreferrer" className="popup-photo-link">
+              <img src={radar.photo_url} alt={radar.title} className="popup-photo" />
+            </a>
+          )}
+
+          <div className="popup-actions">
+            <button
+              type="button"
+              className="btn-confirm-popup"
+              onClick={() => onConfirmRadar?.(radar.id)}
+            >
+              Confirmar
+            </button>
+            <label className="btn-photo-popup">
+              📷 Foto
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                hidden
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onUploadRadarPhoto?.(radar.id, file);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              className="btn-removed-popup"
+              onClick={() => onReportRemovedRadar?.(radar.id)}
+            >
+              Ya no está
+            </button>
+          </div>
+        </div>
+      </MapLibreMarker>
+    );
   });
-  USER_CAR_ICON_CACHE.set(bucket, icon);
-  return icon;
 }
-
-const originIcon = L.divIcon({
-  className: 'custom-origin-icon',
-  html: `<div class="origin-pin">A</div>`,
-  iconSize: [30, 30],
-  iconAnchor: [15, 15],
-});
-
-const destinationIcon = L.divIcon({
-  className: 'custom-dest-icon',
-  html: `<div class="dest-pin">🏁</div>`,
-  iconSize: [34, 34],
-  iconAnchor: [17, 17],
-});
-
-const TRAFFIC_META = {
-  accident: { label: 'Accidente', color: '#dc2626', badge: '💥' },
-  broken_vehicle: { label: 'Vehículo averiado', color: '#d97706', badge: '🔧' },
-  congestion: { label: 'Congestión', color: '#ea580c', badge: '🚗' },
-  construction: { label: 'Obras en la pista', color: '#ca8a04', badge: '🚧' },
-  road_closed: { label: 'Calle cerrada', color: '#991b1b', badge: '⛔' },
-  detour: { label: 'Desvío temporal', color: '#7c3aed', badge: '↪️' },
-  weather: { label: 'Clima adverso', color: '#0284c7', badge: '🌧️' },
-  flooded_street: { label: 'Calle inundada', color: '#0369a1', badge: '🌊' },
-};
-
-function createRouteLabelIcon(durationMin, distanceKm, isSelected, travelMode = 'driving') {
-  const modeIcon = travelMode === 'bus' ? '🚌' : travelMode === 'walking' ? '🚶' : '🚗';
-  const durationText = formatDuration(durationMin);
-  return L.divIcon({
-    className: 'custom-route-badge',
-    html: `<div class="route-time-pill ${isSelected ? 'selected' : ''}"><strong>${modeIcon} ${durationText}</strong><span>${distanceKm} km</span></div>`,
-    iconSize: [112, 36],
-    iconAnchor: [56, 18],
-  });
-}
-
-const TRAFFIC_PIN_DIMS = {
-  sm: { size: 14, anchor: 7, popup: -7 },
-  md: { size: 18, anchor: 9, popup: -9 },
-  lg: { size: 22, anchor: 11, popup: -11 },
-};
-
-function createTrafficIcon(category, tier = 'sm', draggable = false) {
-  const meta = TRAFFIC_META[category] || TRAFFIC_META.congestion;
-  const { size, anchor, popup } = TRAFFIC_PIN_DIMS[tier] || TRAFFIC_PIN_DIMS.sm;
-  return L.divIcon({
-    className: 'custom-traffic-icon',
-    html: `<div class="radar-pin traffic-pin traffic-pin-${tier} ${draggable ? 'radar-pin-draggable' : ''}" style="background:${meta.color}"><span>${meta.badge}</span></div>`,
-    iconSize: [size, size],
-    iconAnchor: [anchor, anchor],
-    popupAnchor: [0, popup],
-  });
-}
-
-const trafficIcons = Object.fromEntries(
-  Object.keys(TRAFFIC_META).map((cat) => [
-    cat,
-    {
-      sm: createTrafficIcon(cat, 'sm', false),
-      md: createTrafficIcon(cat, 'md', false),
-      lg: createTrafficIcon(cat, 'lg', false),
-      draggable: createTrafficIcon(cat, 'lg', true),
-    },
-  ])
-);
 
 function TrafficMarkers({
+  map,
   incidents,
   repositionMode = false,
   onMoveTrafficIncident,
   onConfirmTrafficIncident,
   onClearTrafficIncident,
 }) {
-  const map = useMap();
-  const [zoom, setZoom] = useState(() => map.getZoom());
+  const [zoom, setZoom] = useState(() => (map ? map.getZoom() + 1 : 13));
 
   useEffect(() => {
-    const onZoom = () => setZoom(map.getZoom());
+    if (!map) return undefined;
+    const onZoom = () => setZoom(map.getZoom() + 1);
     map.on('zoomend', onZoom);
     return () => map.off('zoomend', onZoom);
   }, [map]);
@@ -367,33 +511,35 @@ function TrafficMarkers({
 
   return incidents.map((inc, idx) => {
     const tMeta = TRAFFIC_META[inc.category] || TRAFFIC_META.congestion;
-    const iconSet = trafficIcons[inc.category] || trafficIcons.congestion;
-    const canDrag = repositionMode && inc.source !== 'tomtom' && Boolean(inc.id) && Boolean(onMoveTrafficIncident);
+    const canDrag =
+      repositionMode &&
+      inc.source !== 'tomtom' &&
+      Boolean(inc.id) &&
+      Boolean(onMoveTrafficIncident);
     return (
-      <Marker
-        key={`traffic-${inc.id || idx}-${canDrag ? 'drag' : tier}`}
-        position={[Number(inc.latitude), Number(inc.longitude)]}
-        icon={canDrag ? iconSet.draggable : iconSet[tier] || iconSet.sm}
+      <MapLibreMarker
+        key={`traffic-${inc.id || idx}`}
+        lat={Number(inc.latitude)}
+        lng={Number(inc.longitude)}
+        className="custom-traffic-icon"
+        html={trafficPinHtml(inc.category, canDrag ? 'lg' : tier, canDrag)}
         draggable={canDrag}
-        eventHandlers={
+        zIndex={canDrag ? 42 : 22}
+        onDragEnd={
           canDrag
-            ? {
-                dragend: (e) => {
-                  const pos = e.target.getLatLng();
-                  onMoveTrafficIncident(inc.id, pos.lat, pos.lng);
-                },
-              }
+            ? (newLat, newLng) => onMoveTrafficIncident(inc.id, newLat, newLng)
             : undefined
         }
       >
-        <Popup>
-          <div className="radar-popup">
-            <span className="popup-tag" style={{ background: tMeta.color }}>
-              {tMeta.label} ({inc.source === 'tomtom' ? 'TomTom' : 'Comunidad'})
-            </span>
-            {inc.road_name && <h4>{inc.road_name}</h4>}
-            <p className="popup-desc">{inc.description}</p>
-            {inc.source !== 'tomtom' && inc.id && (onConfirmTrafficIncident || onClearTrafficIncident) && (
+        <div className="radar-popup">
+          <span className="popup-tag" style={{ background: tMeta.color }}>
+            {tMeta.label} ({inc.source === 'tomtom' ? 'TomTom' : 'Comunidad'})
+          </span>
+          {inc.road_name && <h4>{inc.road_name}</h4>}
+          <p className="popup-desc">{inc.description}</p>
+          {inc.source !== 'tomtom' &&
+            inc.id &&
+            (onConfirmTrafficIncident || onClearTrafficIncident) && (
               <div className="popup-actions">
                 {onConfirmTrafficIncident && (
                   <button
@@ -415,329 +561,84 @@ function TrafficMarkers({
                 )}
               </div>
             )}
-          </div>
-        </Popup>
-      </Marker>
+        </div>
+      </MapLibreMarker>
     );
   });
 }
 
-const USER_PAN_RECENTER_MS = 10000;
-
-function MapController({
-  center,
-  gpsActive,
-  userPosition,
-  previewPlace,
-  followGps,
-  recenterGpsKey,
-  drivingView,
+const LiveGpsLayer = memo(function LiveGpsLayer({
+  map,
+  fallbackPosition,
   tripActive,
   routePolyline,
   bearing,
-  onBearingChange,
-  onZoomChange,
+  styleVersion,
+  onLiveCameraUpdate,
 }) {
-  const map = useMap();
-  const userPausedUntilRef = useRef(0);
-  const recenterTimerRef = useRef(null);
-  const isProgrammaticMoveRef = useRef(false);
-  const latestStateRef = useRef({ gpsActive, userPosition, followGps, drivingView, tripActive });
-  latestStateRef.current = { gpsActive, userPosition, followGps, drivingView, tripActive };
+  const livePos = useLiveGpsPosition();
+  const pos = livePos || fallbackPosition;
 
-  const moveToGpsPosition = (pos, isDriving, isTrip, bearingOverride = null) => {
-    if (!pos) return;
-    let targetLat = pos.lat;
-    let targetLng = pos.lng;
+  const gpsDisplay = useMemo(() => {
+    if (!pos) return null;
+    const snap =
+      tripActive && routePolyline?.length >= 2
+        ? snapToPolyline(pos, routePolyline, null, false)
+        : null;
+    const useSnap = snap?.snappedPoint && (snap.snapDistanceMeters ?? Infinity) <= 85;
+    const lat = useSnap ? snap.snappedPoint.lat : pos.lat;
+    const lng = useSnap ? snap.snappedPoint.lng : pos.lng;
+    const rawHeading =
+      typeof pos.heading === 'number' && !Number.isNaN(pos.heading) ? pos.heading : null;
+    const carHeading =
+      rawHeading !== null && (pos.speedKmh ?? 0) >= 8
+        ? rawHeading
+        : (useSnap ? snap.segmentHeading : null) ?? rawHeading ?? 0;
+    return {
+      lat,
+      lng,
+      accuracy: Math.min(pos.accuracy || 35, 120),
+      carHeading,
+      speedKmh: pos.speedKmh ?? 0,
+    };
+  }, [pos, tripActive, routePolyline]);
 
-    // Zoom 17 nativo OSM: vías nítidas y amplio campo visual hacia adelante
-    const desiredZoom = isTrip ? 17 : isDriving ? 17 : 16;
-
-    // En modo conducción o viaje, desplazar la cámara SIEMPRE exactamente hacia arriba de la pantalla
-    // usando el bearing real del mapa (así el auto queda centrado horizontalmente y en el tercio inferior,
-    // sin salirse jamás por los costados aunque gire o esté detenido)
-    if (isDriving || isTrip) {
-      const currentBearing =
-        typeof bearingOverride === 'number' && !Number.isNaN(bearingOverride)
-          ? bearingOverride
-          : typeof map.getBearing === 'function'
-            ? map.getBearing()
-            : typeof bearing === 'number'
-              ? bearing
-              : 0;
-      const screenUpHeading = ((-currentBearing % 360) + 360) % 360;
-      const visibleHeightPx =
-        map.getContainer()?.parentElement?.clientHeight || window.innerHeight || 700;
-      const effectiveZoom = Math.max(map.getZoom(), desiredZoom);
-      const metersPerPx =
-        (156543.03392 * Math.cos((pos.lat * Math.PI) / 180)) / (2 ** effectiveZoom);
-      const shiftPx = Math.round(visibleHeightPx * 0.14);
-      const offsetMeters = shiftPx * metersPerPx;
-      const rad = (screenUpHeading * Math.PI) / 180;
-      targetLat += (Math.cos(rad) * offsetMeters) / 111320;
-      targetLng +=
-        (Math.sin(rad) * offsetMeters) / (111320 * Math.cos((pos.lat * Math.PI) / 180));
-    }
-
-    isProgrammaticMoveRef.current = true;
-    if (map.getZoom() < desiredZoom) {
-      map.setView([targetLat, targetLng], desiredZoom, {
-        animate: true,
-      });
+  useEffect(() => {
+    if (!map || !ensureRouteAndGpsLayers(map)) return;
+    const src = map.getSource('gps-accuracy-source');
+    if (!src) return;
+    if (gpsDisplay) {
+      src.setData(createCircleGeoJson(gpsDisplay.lat, gpsDisplay.lng, gpsDisplay.accuracy));
     } else {
-      map.panTo([targetLat, targetLng], { animate: true, duration: 0.35 });
+      src.setData({ type: 'FeatureCollection', features: [] });
     }
-    setTimeout(() => {
-      isProgrammaticMoveRef.current = false;
-    }, 450);
-  };
+  }, [map, gpsDisplay, styleVersion]);
 
-  // Detectar movimientos del usuario en el mapa: pausar seguimiento GPS y recentrar tras 30 s sin moverse
   useEffect(() => {
-    const clearRecenterTimer = () => {
-      if (recenterTimerRef.current) {
-        clearTimeout(recenterTimerRef.current);
-        recenterTimerRef.current = null;
-      }
-    };
-
-    const markUserInteraction = () => {
-      const { gpsActive: active, userPosition: gpsPos, followGps: following, drivingView: driving, tripActive: inTrip } = latestStateRef.current;
-      if (!active || !gpsPos) return;
-
-      // Si el usuario buscó una dirección/calle (followGps === false y no está en viaje),
-      // NO programar auto-centrado: se queda ahí hasta que pulse el botón Centrar GPS.
-      if (!following && !driving && !inTrip) {
-        clearRecenterTimer();
-        return;
-      }
-
-      // El usuario tomó control manual del mapa durante seguimiento GPS:
-      // 10 s si está en viaje iniciado, 30 s si no ha iniciado viaje (Web/PC y celular).
-      const pauseMs = inTrip ? USER_PAN_RECENTER_MS : 30000;
-      isProgrammaticMoveRef.current = false;
-      userPausedUntilRef.current = Date.now() + pauseMs;
-      clearRecenterTimer();
-      recenterTimerRef.current = setTimeout(() => {
-        recenterTimerRef.current = null;
-        userPausedUntilRef.current = 0;
-        const cur = latestStateRef.current;
-        if (cur.gpsActive && cur.userPosition && (cur.followGps || cur.drivingView || cur.tripActive)) {
-          moveToGpsPosition(cur.userPosition, cur.drivingView, cur.tripActive);
-        }
-      }, pauseMs);
-    };
-
-    const container = map.getContainer();
-    const onUserZoomStart = () => {
-      if (!isProgrammaticMoveRef.current) {
-        markUserInteraction();
-      }
-    };
-
-    map.on('dragstart', markUserInteraction);
-    map.on('drag', markUserInteraction);
-    map.on('dragend', markUserInteraction);
-    map.on('zoomstart', onUserZoomStart);
-    map.on('zoomend', onUserZoomStart);
-    container.addEventListener('wheel', markUserInteraction, { passive: true });
-    container.addEventListener('touchstart', markUserInteraction, { passive: true });
-    container.addEventListener('touchmove', markUserInteraction, { passive: true });
-    container.addEventListener('pointerdown', markUserInteraction, { passive: true });
-
-    return () => {
-      clearRecenterTimer();
-      map.off('dragstart', markUserInteraction);
-      map.off('drag', markUserInteraction);
-      map.off('dragend', markUserInteraction);
-      map.off('zoomstart', onUserZoomStart);
-      map.off('zoomend', onUserZoomStart);
-      container.removeEventListener('wheel', markUserInteraction);
-      container.removeEventListener('touchstart', markUserInteraction);
-      container.removeEventListener('touchmove', markUserInteraction);
-      container.removeEventListener('pointerdown', markUserInteraction);
-    };
-  }, [map]);
-
-  // Al iniciar viaje o apagar/encender GPS, limpiar la pausa manual para centrar de inmediato
-  useEffect(() => {
-    if (!gpsActive) {
-      userPausedUntilRef.current = 0;
-      if (recenterTimerRef.current) {
-        clearTimeout(recenterTimerRef.current);
-        recenterTimerRef.current = null;
-      }
+    if (pos) {
+      onLiveCameraUpdate?.(pos);
     }
-  }, [gpsActive]);
+  }, [pos, onLiveCameraUpdate]);
 
-  useEffect(() => {
-    if (recenterGpsKey > 0 && gpsActive && userPosition) {
-      userPausedUntilRef.current = 0;
-      if (recenterTimerRef.current) {
-        clearTimeout(recenterTimerRef.current);
-        recenterTimerRef.current = null;
-      }
-      moveToGpsPosition(userPosition, drivingView, tripActive);
-    }
-  }, [recenterGpsKey]);
-
-  useEffect(() => {
-    const t = setTimeout(() => {
-      map.invalidateSize({ animate: false });
-      if (Date.now() < userPausedUntilRef.current) return;
-      if (gpsActive && userPosition && (drivingView || tripActive || followGps)) {
-        moveToGpsPosition(userPosition, drivingView, tripActive);
-      }
-    }, 150);
-    return () => clearTimeout(t);
-  }, [drivingView, tripActive, map]);
-
-  useEffect(() => {
-    if (tripActive && gpsActive && userPosition) {
-      userPausedUntilRef.current = 0;
-      if (recenterTimerRef.current) {
-        clearTimeout(recenterTimerRef.current);
-        recenterTimerRef.current = null;
-      }
-      if (
-        (typeof userPosition.heading !== 'number' || Number.isNaN(userPosition.heading)) &&
-        Array.isArray(routePolyline) &&
-        routePolyline.length >= 2 &&
-        typeof onBearingChange === 'function'
-      ) {
-        const [aLat, aLng] = routePolyline[0];
-        const [bLat, bLng] = routePolyline[1];
-        const initHeading = bearingDegrees(aLat, aLng, bLat, bLng);
-        onBearingChange((360 - initHeading) % 360);
-      }
-      moveToGpsPosition(userPosition, drivingView, true);
-    }
-  }, [tripActive]);
-
-  useEffect(() => {
-    if (previewPlace) {
-      // Cancelar cualquier temporizador de recentrado GPS al mostrar una dirección/calle buscada
-      if (recenterTimerRef.current) {
-        clearTimeout(recenterTimerRef.current);
-        recenterTimerRef.current = null;
-      }
-      userPausedUntilRef.current = 0;
-      isProgrammaticMoveRef.current = true;
-      map.setView([previewPlace.lat, previewPlace.lng], Math.max(map.getZoom(), 16));
-      setTimeout(() => {
-        isProgrammaticMoveRef.current = false;
-      }, 450);
-    }
-  }, [map, previewPlace]);
-
-  useEffect(() => {
-    if (followGps && center) {
-      if (Date.now() < userPausedUntilRef.current) {
-        return;
-      }
-      moveToGpsPosition(center, drivingView, tripActive);
-    }
-  }, [center, followGps, drivingView, tripActive, map]);
-
-  useEffect(() => {
-    if (routePolyline && routePolyline.length > 1 && !followGps && !tripActive) {
-      isProgrammaticMoveRef.current = true;
-      map.fitBounds(routePolyline, {
-        paddingTopLeft: [22, 74],
-        paddingBottomRight: [22, 132],
-        maxZoom: 17,
-        animate: true,
-      });
-      setTimeout(() => {
-        isProgrammaticMoveRef.current = false;
-      }, 450);
-    }
-  }, [routePolyline, followGps, tripActive, map]);
-
-  useEffect(() => {
-    if (typeof map.setBearing === 'function' && typeof bearing === 'number') {
-      const current = typeof map.getBearing === 'function' ? map.getBearing() : 0;
-      const normalizedDiff = Math.abs((((current - bearing) % 360) + 540) % 360 - 180);
-      if (normalizedDiff > 0.5 || (bearing === 0 && Math.abs(current) > 0.5)) {
-        map.setBearing(bearing);
-        const s = latestStateRef.current;
-        if (
-          Date.now() >= userPausedUntilRef.current &&
-          s.followGps &&
-          s.gpsActive &&
-          s.userPosition &&
-          (s.drivingView || s.tripActive)
-        ) {
-          moveToGpsPosition(s.userPosition, s.drivingView, s.tripActive, bearing);
-        }
-      }
-    }
-  }, [bearing, map]);
-
-  useEffect(() => {
-    let rotateTimer = null;
-    let lastReportedBearing = null;
-    const commitBearing = () => {
-      rotateTimer = null;
-      if (typeof map.getBearing === 'function' && onBearingChange) {
-        const next = Math.round(map.getBearing());
-        if (next !== lastReportedBearing) {
-          lastReportedBearing = next;
-          onBearingChange(next);
-        }
-      }
-    };
-    const handleRotate = () => {
-      if (rotateTimer) return;
-      rotateTimer = setTimeout(commitBearing, 120);
-    };
-    const handleZoom = () => {
-      if (onZoomChange) {
-        onZoomChange(map.getZoom());
-      }
-    };
-    map.on('rotate', handleRotate);
-    map.on('rotateend', commitBearing);
-    map.on('zoomend', handleZoom);
-    return () => {
-      if (rotateTimer) clearTimeout(rotateTimer);
-      map.off('rotate', handleRotate);
-      map.off('rotateend', commitBearing);
-      map.off('zoomend', handleZoom);
-    };
-  }, [map, onBearingChange, onZoomChange]);
-
-  return null;
-}
-
-function OrderedPolyline({ order, orderKey, children, ...props }) {
-  const polyRef = useRef(null);
-
-  useEffect(() => {
-    const layer = polyRef.current;
-    if (!layer) return;
-    if (order === 'front' && typeof layer.bringToFront === 'function') {
-      layer.bringToFront();
-    } else if (order === 'back' && typeof layer.bringToBack === 'function') {
-      layer.bringToBack();
-    }
-  }, [order, orderKey, props.positions]);
+  if (!gpsDisplay) return null;
 
   return (
-    <Polyline ref={polyRef} {...props}>
-      {children}
-    </Polyline>
+    <MapLibreMarker
+      lat={gpsDisplay.lat}
+      lng={gpsDisplay.lng}
+      className="custom-gps-icon"
+      html={tripActive ? userCarHtml(gpsDisplay.carHeading + (bearing || 0)) : USER_GPS_HTML}
+      zIndex={35}
+    >
+      <div className="radar-popup">
+        <strong>Tu ubicación GPS</strong>
+        <p className="popup-desc" style={{ margin: '4px 0 0' }}>
+          Velocidad: {gpsDisplay.speedKmh} km/h
+        </p>
+      </div>
+    </MapLibreMarker>
   );
-}
-
-function MapClickHandler({ onMapClick }) {
-  useMapEvents({
-    click(e) {
-      onMapClick({ lat: e.latlng.lat, lng: e.latlng.lng });
-    },
-  });
-  return null;
-}
+});
 
 function RadarMap({
   center,
@@ -748,8 +649,8 @@ function RadarMap({
   recenterGpsKey = 0,
   drivingView = false,
   tripActive = false,
-  radars,
-  trafficIncidents,
+  radars = [],
+  trafficIncidents = [],
   route,
   routeAlternatives = [],
   selectedRouteIdx = 0,
@@ -765,12 +666,12 @@ function RadarMap({
   onUploadRadarPhoto,
   onMoveRadar,
   onMoveTrafficIncident,
-  repositionMode,
-  bearing,
+  repositionMode = false,
+  bearing = 0,
   onBearingChange,
   onZoomChange,
   onMapClick,
-  showTrafficLayer,
+  showTrafficLayer = true,
   showFuelLayer = false,
   showParkingLayer = false,
   showAssistanceLayer = false,
@@ -790,506 +691,764 @@ function RadarMap({
   onDeletePlace,
   onNavigateToPlace,
 }) {
+  const containerRef = useRef(null);
+  const mapRef = useRef(null);
+  const [mapInstance, setMapInstance] = useState(null);
+  const [styleVersion, setStyleVersion] = useState(0);
+
+  const userPausedUntilRef = useRef(0);
+  const recenterTimerRef = useRef(null);
+  const isProgrammaticMoveRef = useRef(false);
+
   const tomtom = getTomTomTrafficConfig();
-  const [vectorReady, setVectorReady] = useState(false);
   const trafficTileUrl =
     tomtom.enabled && tomtom.tileUrl
       ? tomtom.tileUrl
       : `${API_BASE}/traffic/tile/{z}/{x}/{y}.png`;
 
-  return (
-    <MapContainer
-      center={[center.lat, center.lng]}
-      zoom={13}
-      zoomSnap={0.25}
-      zoomDelta={0.5}
-      className={`radar-map ${vectorReady ? 'vector-active' : ''}`}
-      zoomControl={false}
-      attributionControl={false}
-      preferCanvas={true}
-      rotate={true}
-      touchRotate={true}
-      shiftKeyRotate={true}
-      rotateControl={false}
-      bearing={bearing}
-    >
-      {/* Capa vectorial OpenStreetMap (MapLibre GL): letras siempre horizontales y por encima del tráfico */}
-      <VectorBasemapLayer
-        bearing={bearing}
-        showTrafficLayer={showTrafficLayer}
-        trafficTileUrl={trafficTileUrl}
-        onReadyChange={setVectorReady}
-      />
+  const latestRef = useRef({
+    gpsActive,
+    userPosition,
+    followGps,
+    drivingView,
+    tripActive,
+    bearing,
+    showTrafficLayer,
+    trafficTileUrl,
+    onMapClick,
+    onSelectRoute,
+    onBearingChange,
+    onZoomChange,
+  });
+  latestRef.current = {
+    gpsActive,
+    userPosition,
+    followGps,
+    drivingView,
+    tripActive,
+    bearing,
+    showTrafficLayer,
+    trafficTileUrl,
+    onMapClick,
+    onSelectRoute,
+    onBearingChange,
+    onZoomChange,
+  };
 
-      {/* Respaldo raster OpenStreetMap automático si no hay WebGL o mientras carga/modo sin señal */}
-      {!vectorReady && (
-        <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-          maxNativeZoom={17}
-          maxZoom={19}
-          keepBuffer={2}
-          updateWhenIdle={true}
-          updateWhenZooming={false}
-        />
-      )}
+  const moveToGpsPosition = (pos, isDriving, isTrip, bearingOverride = null) => {
+    const glMap = mapRef.current;
+    if (!glMap || !pos) return;
+    let targetLat = pos.lat;
+    let targetLng = pos.lng;
 
-      {/* Respaldo de capa visual de tráfico en vivo TomTom solo cuando no está activa la capa vectorial */}
-      {!vectorReady && showTrafficLayer && (
-        <TileLayer
-          url={trafficTileUrl}
-          opacity={0.56}
-          maxZoom={19}
-          keepBuffer={1}
-          updateWhenIdle={true}
-          updateWhenZooming={false}
-        />
-      )}
+    // Zoom 17 Leaflet = 16 MapLibre; Zoom 16 Leaflet = 15 MapLibre
+    const desiredLeafletZoom = isTrip ? 17 : isDriving ? 17 : 16;
+    const desiredGlZoom = desiredLeafletZoom - 1;
 
-      <MapController
-        center={userPosition || origin || center}
-        gpsActive={gpsActive}
-        userPosition={userPosition}
-        previewPlace={previewPlace}
-        followGps={followGps}
-        recenterGpsKey={recenterGpsKey}
-        drivingView={drivingView}
-        tripActive={tripActive}
-        routePolyline={route?.polyline}
-        bearing={bearing}
-        onBearingChange={onBearingChange}
-        onZoomChange={onZoomChange}
-      />
-      <MapClickHandler onMapClick={onMapClick} />
+    if (isDriving || isTrip) {
+      const glBearing =
+        typeof bearingOverride === 'number' && !Number.isNaN(bearingOverride)
+          ? -bearingOverride
+          : glMap.getBearing();
+      const screenUpHeading = ((glBearing % 360) + 360) % 360;
+      const visibleHeightPx =
+        glMap.getContainer()?.parentElement?.clientHeight || window.innerHeight || 700;
+      const effectiveLeafletZoom = Math.max(glMap.getZoom() + 1, desiredLeafletZoom);
+      const metersPerPx =
+        (156543.03392 * Math.cos((pos.lat * Math.PI) / 180)) / 2 ** effectiveLeafletZoom;
+      const shiftPx = Math.round(visibleHeightPx * 0.14);
+      const offsetMeters = shiftPx * metersPerPx;
+      const rad = (screenUpHeading * Math.PI) / 180;
+      targetLat += (Math.cos(rad) * offsetMeters) / 111320;
+      targetLng +=
+        (Math.sin(rad) * offsetMeters) / (111320 * Math.cos((pos.lat * Math.PI) / 180));
+    }
 
-      {/* Posición GPS del conductor (alineada sobre la ruta activa al conducir) */}
-      {userPosition && (() => {
-        const snap =
-          tripActive && route?.polyline?.length >= 2
-            ? sliceRemainingPolyline(userPosition, route.polyline, 0)
-            : null;
-        const useSnap = snap?.snappedPoint && (snap.snapDistanceMeters ?? Infinity) <= 85;
-        const displayLat = useSnap ? snap.snappedPoint.lat : userPosition.lat;
-        const displayLng = useSnap ? snap.snappedPoint.lng : userPosition.lng;
-        const rawHeading =
-          typeof userPosition.heading === 'number' && !Number.isNaN(userPosition.heading)
-            ? userPosition.heading
-            : null;
-        const carHeading =
-          rawHeading !== null && (userPosition.speedKmh ?? 0) >= 8
-            ? rawHeading
-            : (useSnap ? snap.segmentHeading : null) ?? rawHeading ?? 0;
+    isProgrammaticMoveRef.current = true;
+    const nextZoom = Math.max(glMap.getZoom(), desiredGlZoom);
+    glMap.easeTo({
+      center: [targetLng, targetLat],
+      zoom: nextZoom,
+      duration: 300,
+    });
+    setTimeout(() => {
+      isProgrammaticMoveRef.current = false;
+    }, 360);
+  };
 
-        return (
-          <>
-            <Circle
-              center={[displayLat, displayLng]}
-              radius={Math.min(userPosition.accuracy || 35, 120)}
-              pathOptions={{ color: '#38bdf8', fillColor: '#38bdf8', fillOpacity: 0.14, weight: 1 }}
-            />
-            <Marker
-              position={[displayLat, displayLng]}
-              icon={
-                tripActive
-                  ? createUserCarIcon(carHeading + (bearing || 0))
-                  : userGpsIcon
-              }
-            >
-              <Popup>
-                <strong>Tu ubicación GPS</strong>
-                <br />
-                Velocidad: {userPosition.speedKmh ?? 0} km/h
-              </Popup>
-            </Marker>
-          </>
-        );
-      })()}
+  // Inicializar una sola instancia nativa de MapLibre GL (sin Leaflet encima)
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return undefined;
 
-      {/* Origen, Destino y ruta OSRM (arrastrables para ajuste exacto) */}
-      {origin && (
-        <Marker
-          position={[origin.lat, origin.lng]}
-          icon={originIcon}
-          draggable={Boolean(onMoveOrigin)}
-          eventHandlers={
-            onMoveOrigin
-              ? {
-                  dragend: (e) => {
-                    const pos = e.target.getLatLng();
-                    onMoveOrigin(pos.lat, pos.lng);
-                  },
-                }
-              : undefined
-          }
-        >
-          <Popup>
-            <strong>Punto de salida</strong>
-            <br />
-            {origin.label}
-            <br />
-            <small>Puedes arrastrar este punto para ajustarlo</small>
-          </Popup>
-        </Marker>
-      )}
+    ensureMapLibreWorkerUrl();
+    const isMobile =
+      typeof window !== 'undefined' &&
+      (window.Capacitor?.isNativePlatform?.() || window.innerWidth <= 820);
 
-      {destination && (
-        <Marker
-          position={[destination.lat, destination.lng]}
-          icon={destinationIcon}
-          draggable={Boolean(onMoveDestination)}
-          eventHandlers={
-            onMoveDestination
-              ? {
-                  dragend: (e) => {
-                    const pos = e.target.getLatLng();
-                    onMoveDestination(pos.lat, pos.lng);
-                  },
-                }
-              : undefined
-          }
-        >
-          <Popup>
-            <div className="radar-popup">
-              <strong>Punto de llegada</strong>
-              <p className="popup-desc" style={{ margin: '4px 0' }}>{destination.label}</p>
-              <small style={{ display: 'block', marginBottom: '6px' }}>
-                Arrastra la banderita para ubicar el punto exacto
-              </small>
-              <div className="popup-actions" style={{ flexWrap: 'wrap' }}>
-                <a
-                  className="btn-confirm-popup"
-                  href={`https://wa.me/?text=${encodeURIComponent(
-                    `📍 ${destination.label}\n\nRadar Perú:\n${window.location.origin}/?lat=${Number(destination.lat).toFixed(6)}&lng=${Number(destination.lng).toFixed(6)}&label=${encodeURIComponent(destination.label || 'Ubicación')}\n\nGoogle Maps:\nhttps://www.google.com/maps/search/?api=1&query=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}\n\nWaze:\nhttps://waze.com/ul?ll=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}&navigate=yes`
-                  )}`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  WhatsApp
-                </a>
-                <a
-                  className="btn-photo-popup"
-                  href={`https://www.google.com/maps/search/?api=1&query=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Maps
-                </a>
-                <a
-                  className="btn-photo-popup"
-                  href={`https://waze.com/ul?ll=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}&navigate=yes`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Waze
-                </a>
-                <a
-                  className="btn-photo-popup"
-                  href={`geo:${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}?q=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}(${encodeURIComponent(destination.label || 'Ubicación')})`}
-                >
-                  Otra app
-                </a>
-              </div>
+    const glMap = new MapLibreMap({
+      container,
+      style: VECTOR_STYLE_URL,
+      center: [center.lng, center.lat],
+      zoom: 12, // Equivalente a zoom 13 de Leaflet
+      minZoom: 4,
+      maxZoom: 18, // Equivalente a zoom 19 de Leaflet
+      bearing: -(bearing || 0),
+      pitch: 0,
+      maxPitch: 0,
+      pitchWithRotate: false,
+      dragRotate: true,
+      touchZoomRotate: true,
+      attributionControl: false,
+      fadeDuration: 0,
+      preserveDrawingBuffer: false,
+      maxTileCacheSize: 50,
+      pixelRatio: isMobile
+        ? Math.min(window.devicePixelRatio || 1, 1.5)
+        : Math.min(window.devicePixelRatio || 1, 2),
+      renderWorldCopies: false,
+      crossSourceCollisions: false,
+      refreshExpiredTiles: false,
+    });
+    mapRef.current = glMap;
+    setMapInstance(glMap);
+
+    const onStyleLoad = () => {
+      tuneMapLibreLabelLayers(glMap);
+      ensureMapLibreTrafficLayer(
+        glMap,
+        latestRef.current.trafficTileUrl,
+        latestRef.current.showTrafficLayer
+      );
+      ensureRouteAndGpsLayers(glMap);
+      setStyleVersion((v) => v + 1);
+    };
+    glMap.on('style.load', onStyleLoad);
+    glMap.on('load', onStyleLoad);
+
+    // Pausa manual de seguimiento GPS al arrastrar/hacer zoom/rotar (10s en viaje, 30s sin viaje)
+    const clearRecenterTimer = () => {
+      if (recenterTimerRef.current) {
+        clearTimeout(recenterTimerRef.current);
+        recenterTimerRef.current = null;
+      }
+    };
+
+    const markUserInteraction = () => {
+      const s = latestRef.current;
+      if (!s.gpsActive || !s.userPosition) return;
+      if (!s.followGps && !s.drivingView && !s.tripActive) {
+        clearRecenterTimer();
+        return;
+      }
+      const pauseMs = s.tripActive ? USER_PAN_RECENTER_MS : 30000;
+      isProgrammaticMoveRef.current = false;
+      userPausedUntilRef.current = Date.now() + pauseMs;
+      clearRecenterTimer();
+      recenterTimerRef.current = setTimeout(() => {
+        recenterTimerRef.current = null;
+        userPausedUntilRef.current = 0;
+        const cur = latestRef.current;
+        if (cur.gpsActive && cur.userPosition && (cur.followGps || cur.drivingView || cur.tripActive)) {
+          moveToGpsPosition(cur.userPosition, cur.drivingView, cur.tripActive);
+        }
+      }, pauseMs);
+    };
+
+    const onZoomOrRotateStart = (ev) => {
+      if (ev?.originalEvent && !isProgrammaticMoveRef.current) {
+        markUserInteraction();
+      }
+    };
+
+    glMap.on('dragstart', markUserInteraction);
+    glMap.on('drag', markUserInteraction);
+    glMap.on('dragend', markUserInteraction);
+    glMap.on('zoomstart', onZoomOrRotateStart);
+    glMap.on('rotatestart', onZoomOrRotateStart);
+    container.addEventListener('wheel', markUserInteraction, { passive: true });
+    container.addEventListener('touchstart', markUserInteraction, { passive: true });
+    container.addEventListener('pointerdown', markUserInteraction, { passive: true });
+
+    // Reportar cambios de bearing (throttled 120ms) y zoom (escala Leaflet = glZoom + 1)
+    let rotateTimer = null;
+    let lastReportedBearing = null;
+    const commitBearing = () => {
+      rotateTimer = null;
+      const next = Math.round(-glMap.getBearing());
+      if (next !== lastReportedBearing) {
+        lastReportedBearing = next;
+        latestRef.current.onBearingChange?.(next);
+      }
+    };
+    const handleRotate = () => {
+      if (rotateTimer) return;
+      rotateTimer = setTimeout(commitBearing, 120);
+    };
+    const handleZoomEnd = () => {
+      latestRef.current.onZoomChange?.(glMap.getZoom() + 1);
+    };
+    glMap.on('rotate', handleRotate);
+    glMap.on('rotateend', commitBearing);
+    glMap.on('zoomend', handleZoomEnd);
+
+    // Clics en el mapa: priorizar tramos con tráfico, rutas alternas y finalmente onMapClick
+    const handleMapClick = (e) => {
+      const target = e.originalEvent?.target;
+      if (target && target.closest?.('.maplibregl-marker, .maplibregl-popup')) {
+        return;
+      }
+
+      if (glMap.getLayer('route-traffic-lines')) {
+        const trafficHits = glMap.queryRenderedFeatures(e.point, {
+          layers: ['route-traffic-lines'],
+        });
+        if (trafficHits.length > 0) {
+          const props = trafficHits[0].properties || {};
+          const html = `
+            <div class="radar-popup">
+              <span class="popup-tag" style="background:${props.color || '#f59e0b'}">
+                ${props.badge || '🟠 Tráfico moderado'}
+              </span>
+              <h4>${props.cause || 'Congestión vehicular'}</h4>
+              <p class="popup-desc">
+                Tramo afectado: <strong>${props.distText || ''}</strong><br/>
+                ${props.delayText || ''}
+              </p>
             </div>
-          </Popup>
-        </Marker>
-      )}
+          `;
+          new MapLibrePopup({ offset: 10, maxWidth: '260px' })
+            .setLngLat(e.lngLat)
+            .setHTML(html)
+            .addTo(glMap);
+          return;
+        }
+      }
 
-      {/* Rutas alternativas (ocultas cuando el viaje está iniciado) */}
-      {!tripActive &&
-        routeAlternatives.map((alt, idx) => {
-        if (idx === selectedRouteIdx || !alt?.polyline?.length) return null;
-        return (
-          <Fragment key={`alt-route-${idx}`}>
-            {/* Relleno celeste visible; al enviarse atrás primero y el borde oscuro después, el borde queda debajo */}
-            <OrderedPolyline
-              order="back"
-              orderKey={`${selectedRouteIdx}-${route?.distanceKm || 0}`}
-              positions={alt.polyline}
-              pathOptions={{ color: '#93c5fd', weight: 5.5, opacity: 0.95 }}
-              eventHandlers={{ click: () => onSelectRoute?.(idx) }}
-            />
-            <OrderedPolyline
-              order="back"
-              orderKey={`${selectedRouteIdx}-${route?.distanceKm || 0}`}
-              positions={alt.polyline}
-              pathOptions={{ color: '#334155', weight: 9, opacity: 0.9 }}
-              eventHandlers={{ click: () => onSelectRoute?.(idx) }}
-            />
-          </Fragment>
-        );
-      })}
+      if (glMap.getLayer('route-alt-fill') || glMap.getLayer('route-alt-outline')) {
+        const altLayers = ['route-alt-fill', 'route-alt-outline'].filter((id) => glMap.getLayer(id));
+        const altHits = glMap.queryRenderedFeatures(e.point, { layers: altLayers });
+        if (altHits.length > 0) {
+          const idx = Number(altHits[0].properties?.routeIdx);
+          if (Number.isInteger(idx)) {
+            latestRef.current.onSelectRoute?.(idx);
+            return;
+          }
+        }
+      }
 
-      {/* Etiquetas flotantes clicables con tiempo y km de cada ruta (siempre encima de los íconos y separadas entre sí) */}
-      {!tripActive &&
-        routeAlternatives.length > 0 &&
-        (() => {
-          const placedPositions = [];
-          const candidateRatios = [0.5, 0.32, 0.68, 0.22, 0.78, 0.42, 0.58];
+      latestRef.current.onMapClick?.({ lat: e.lngLat.lat, lng: e.lngLat.lng });
+    };
+    glMap.on('click', handleMapClick);
 
-          return routeAlternatives.map((alt, idx) => {
-            const pts = alt?.polyline;
-            if (!pts || pts.length < 2) return null;
+    // ResizeObserver con debounce de 160 ms para evitar tirones al girar pantalla en celular
+    let resizeTimer = null;
+    let lastSize = { w: 0, h: 0 };
+    const handleResize = () => {
+      const w = container.clientWidth || 0;
+      const h = container.clientHeight || 0;
+      if (w === lastSize.w && h === lastSize.h) return;
+      lastSize = { w, h };
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null;
+        try {
+          glMap.resize();
+        } catch {
+          // Ignorar
+        }
+      }, 160);
+    };
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
+    resizeObserver?.observe(container);
 
-            let bestPos = pts[Math.floor(pts.length * 0.5)];
-            if (placedPositions.length > 0) {
-              let bestScore = -1;
-              for (const ratio of candidateRatios) {
-                const i = Math.min(pts.length - 1, Math.max(0, Math.floor(pts.length * ratio)));
-                const cand = pts[i];
-                let minDistSq = Infinity;
-                for (const prev of placedPositions) {
-                  const dLat = cand[0] - prev[0];
-                  const dLng = cand[1] - prev[1];
-                  const dSq = dLat * dLat + dLng * dLng;
-                  if (dSq < minDistSq) minDistSq = dSq;
-                }
-                if (minDistSq > bestScore) {
-                  bestScore = minDistSq;
-                  bestPos = cand;
-                }
-              }
-            }
-            placedPositions.push(bestPos);
+    // Recuperación automática si Android WebView libera el contexto WebGL en segundo plano
+    const canvas = glMap.getCanvas();
+    const onContextLost = (ev) => {
+      ev.preventDefault();
+    };
+    const onContextRestored = () => {
+      try {
+        glMap.resize();
+        glMap.triggerRepaint();
+      } catch {
+        // Ignorar
+      }
+    };
+    canvas?.addEventListener('webglcontextlost', onContextLost, false);
+    canvas?.addEventListener('webglcontextrestored', onContextRestored, false);
 
-            const isSelected = idx === selectedRouteIdx;
-            const modeEmoji =
-              alt.travelMode === 'bus' ? '🚌' : alt.travelMode === 'walking' ? '🚶' : '🚗';
-            const placeLeft = idx % 2 === 1;
-            const badgeIcon = L.divIcon({
-              className: 'custom-route-badge',
-              html: `<button type="button" class="route-time-pill ${isSelected ? 'selected' : ''}"><strong>${modeEmoji} ${formatDuration(alt.durationMin)}</strong><span>${alt.distanceKm} km</span></button>`,
-              iconSize: [72, 26],
-              iconAnchor: placeLeft ? [82, 13] : [-10, 13],
-            });
-            return (
-              <Marker
-                key={`route-badge-${idx}-${isSelected ? 'sel' : 'alt'}-${alt.durationMin}`}
-                position={bestPos}
-                icon={badgeIcon}
-                pane="popupPane"
-                interactive={true}
-                bubblingMouseEvents={false}
-                zIndexOffset={isSelected ? 1900 : 1700}
-                eventHandlers={{
-                  add: (e) => {
-                    const el = e.target.getElement?.();
-                    if (el) {
-                      L.DomEvent.disableClickPropagation(el);
-                      el.style.pointerEvents = 'auto';
-                      el.onclick = (ev) => {
-                        ev.preventDefault();
-                        ev.stopPropagation();
-                        onSelectRoute?.(idx);
-                      };
-                    }
-                  },
-                  click: (e) => {
-                    L.DomEvent.stopPropagation(e);
-                    onSelectRoute?.(idx);
-                  },
-                }}
-              />
-            );
+    return () => {
+      clearRecenterTimer();
+      if (rotateTimer) clearTimeout(rotateTimer);
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeObserver?.disconnect();
+      canvas?.removeEventListener('webglcontextlost', onContextLost, false);
+      canvas?.removeEventListener('webglcontextrestored', onContextRestored, false);
+      container.removeEventListener('wheel', markUserInteraction);
+      container.removeEventListener('touchstart', markUserInteraction);
+      container.removeEventListener('pointerdown', markUserInteraction);
+      glMap.off('style.load', onStyleLoad);
+      glMap.off('load', onStyleLoad);
+      glMap.off('dragstart', markUserInteraction);
+      glMap.off('drag', markUserInteraction);
+      glMap.off('dragend', markUserInteraction);
+      glMap.off('zoomstart', onZoomOrRotateStart);
+      glMap.off('rotatestart', onZoomOrRotateStart);
+      glMap.off('rotate', handleRotate);
+      glMap.off('rotateend', commitBearing);
+      glMap.off('zoomend', handleZoomEnd);
+      glMap.off('click', handleMapClick);
+      glMap.remove();
+      mapRef.current = null;
+      setMapInstance(null);
+    };
+  }, []);
+
+  // Actualizar visibilidad de tráfico TomTom en vivo
+  useEffect(() => {
+    const glMap = mapRef.current;
+    if (!glMap || !glMap.getStyle()?.layers?.length) return;
+    ensureMapLibreTrafficLayer(glMap, trafficTileUrl, showTrafficLayer);
+  }, [showTrafficLayer, trafficTileUrl, styleVersion]);
+
+  // Limpiar pausa manual al apagar GPS
+  useEffect(() => {
+    if (!gpsActive) {
+      userPausedUntilRef.current = 0;
+      if (recenterTimerRef.current) {
+        clearTimeout(recenterTimerRef.current);
+        recenterTimerRef.current = null;
+      }
+    }
+  }, [gpsActive]);
+
+  // Botón Centrar GPS
+  useEffect(() => {
+    if (recenterGpsKey > 0 && gpsActive && userPosition) {
+      userPausedUntilRef.current = 0;
+      if (recenterTimerRef.current) {
+        clearTimeout(recenterTimerRef.current);
+        recenterTimerRef.current = null;
+      }
+      moveToGpsPosition(userPosition, drivingView, tripActive);
+    }
+  }, [recenterGpsKey]);
+
+  // Al cambiar modo conducción / viaje, reajustar tamaño y cámara
+  useEffect(() => {
+    const glMap = mapRef.current;
+    if (!glMap) return undefined;
+    const t = setTimeout(() => {
+      try {
+        glMap.resize();
+      } catch {
+        // Ignorar
+      }
+      if (Date.now() < userPausedUntilRef.current) return;
+      if (gpsActive && userPosition && (drivingView || tripActive || followGps)) {
+        moveToGpsPosition(userPosition, drivingView, tripActive);
+      }
+    }, 150);
+    return () => clearTimeout(t);
+  }, [drivingView, tripActive]);
+
+  // Al iniciar viaje, orientar hacia el primer tramo si no hay rumbo GPS aún
+  useEffect(() => {
+    if (tripActive && gpsActive && userPosition) {
+      userPausedUntilRef.current = 0;
+      if (recenterTimerRef.current) {
+        clearTimeout(recenterTimerRef.current);
+        recenterTimerRef.current = null;
+      }
+      if (
+        (typeof userPosition.heading !== 'number' || Number.isNaN(userPosition.heading)) &&
+        Array.isArray(route?.polyline) &&
+        route.polyline.length >= 2 &&
+        typeof onBearingChange === 'function'
+      ) {
+        const [aLat, aLng] = route.polyline[0];
+        const [bLat, bLng] = route.polyline[1];
+        const initHeading = bearingDegrees(aLat, aLng, bLat, bLng);
+        onBearingChange((360 - initHeading) % 360);
+      }
+      moveToGpsPosition(userPosition, drivingView, true);
+    }
+  }, [tripActive]);
+
+  // Dirección / calle buscada
+  useEffect(() => {
+    const glMap = mapRef.current;
+    if (!glMap || !previewPlace) return;
+    if (recenterTimerRef.current) {
+      clearTimeout(recenterTimerRef.current);
+      recenterTimerRef.current = null;
+    }
+    userPausedUntilRef.current = 0;
+    isProgrammaticMoveRef.current = true;
+    glMap.easeTo({
+      center: [previewPlace.lng, previewPlace.lat],
+      zoom: Math.max(glMap.getZoom(), 15), // Zoom 16 Leaflet
+      duration: 350,
+    });
+    setTimeout(() => {
+      isProgrammaticMoveRef.current = false;
+    }, 420);
+  }, [previewPlace]);
+
+  // Seguimiento GPS continuo
+  const activeCenter = userPosition || origin || center;
+  useEffect(() => {
+    if (followGps && activeCenter) {
+      if (Date.now() < userPausedUntilRef.current) return;
+      moveToGpsPosition(activeCenter, drivingView, tripActive);
+    }
+  }, [activeCenter, followGps, drivingView, tripActive]);
+
+  // Encuadrar ruta planificada (cuando no está en viaje)
+  useEffect(() => {
+    const glMap = mapRef.current;
+    if (!glMap || !route?.polyline || route.polyline.length <= 1 || followGps || tripActive) return;
+    const coords = toLngLatCoords(route.polyline);
+    if (coords.length < 2) return;
+    const bounds = new LngLatBounds(coords[0], coords[0]);
+    for (let i = 1; i < coords.length; i++) {
+      bounds.extend(coords[i]);
+    }
+    isProgrammaticMoveRef.current = true;
+    glMap.fitBounds(bounds, {
+      padding: { top: 74, bottom: 132, left: 22, right: 22 },
+      maxZoom: 16,
+      duration: 350,
+    });
+    setTimeout(() => {
+      isProgrammaticMoveRef.current = false;
+    }, 420);
+  }, [route?.polyline, followGps, tripActive]);
+
+  // Sincronizar prop bearing (convención Leaflet CCW -> MapLibre CW = -bearing)
+  useEffect(() => {
+    const glMap = mapRef.current;
+    if (!glMap || typeof bearing !== 'number') return;
+    const targetGlBearing = -bearing;
+    const current = glMap.getBearing();
+    const diff = Math.abs((((current - targetGlBearing) % 360) + 540) % 360 - 180);
+    if (diff > 0.5 || (bearing === 0 && Math.abs(current) > 0.5)) {
+      glMap.setBearing(targetGlBearing);
+      const s = latestRef.current;
+      if (
+        Date.now() >= userPausedUntilRef.current &&
+        s.followGps &&
+        s.gpsActive &&
+        s.userPosition &&
+        (s.drivingView || s.tripActive)
+      ) {
+        moveToGpsPosition(s.userPosition, s.drivingView, s.tripActive, bearing);
+      }
+    }
+  }, [bearing]);
+
+  // Actualizar rutas (alternas, activa y tramos con tráfico) directamente en GPU (GeoJSON)
+  useEffect(() => {
+    const glMap = mapRef.current;
+    if (!glMap || !ensureRouteAndGpsLayers(glMap)) return;
+
+    const altFeatures = [];
+    if (!tripActive && Array.isArray(routeAlternatives)) {
+      routeAlternatives.forEach((alt, idx) => {
+        if (idx === selectedRouteIdx || !alt?.polyline?.length) return;
+        const coords = toLngLatCoords(alt.polyline);
+        if (coords.length >= 2) {
+          altFeatures.push({
+            type: 'Feature',
+            properties: { routeIdx: idx },
+            geometry: { type: 'LineString', coordinates: coords },
           });
-        })()}
+        }
+      });
+    }
+    glMap.getSource('route-alt-source')?.setData({
+      type: 'FeatureCollection',
+      features: altFeatures,
+    });
 
-      {/* Ruta activa (encima de las rutas grises, pero debajo de todos los iconos de peajes/cámaras/etc.) */}
-      {route?.polyline && (
-        <>
-          <OrderedPolyline
-            order="front"
-            orderKey={`outline-${selectedRouteIdx}-${routeAlternatives.length}`}
-            positions={route.polyline}
-            pathOptions={{ color: '#1e3a8a', weight: 7.5, opacity: 0.88, lineCap: 'round', lineJoin: 'round' }}
-          />
-          <OrderedPolyline
-            order="front"
-            orderKey={`main-${selectedRouteIdx}-${routeAlternatives.length}`}
-            positions={route.polyline}
-            pathOptions={{
-              color: route.travelMode === 'walking' ? '#0ea5e9' : '#3b82f6',
-              weight: 4.8,
-              opacity: 0.96,
-              lineCap: 'round',
-              lineJoin: 'round',
-              dashArray: route.travelMode === 'walking' ? '4 8' : undefined,
-            }}
-          />
-          {(route.trafficSections || []).map((sec, idx) => {
-            if (sec.level === 'light') return null;
-            const segPoints = route.polyline.slice(sec.start, sec.end + 1);
-            if (segPoints.length < 2) return null;
-            const isHeavy = sec.level === 'heavy';
-            const segColor = isHeavy ? '#ef4444' : '#f59e0b';
-            const segMeters = computePolylineLengthMeters(segPoints);
-            const delaySec = Number(sec.delaySeconds || 0);
-            const delayText =
-              delaySec >= 60
-                ? `+${Math.round(delaySec / 60)} min de retraso aprox.`
-                : delaySec > 0
-                  ? `+${delaySec} s de retraso aprox.`
-                  : isHeavy
-                    ? 'Velocidad muy reducida en este tramo'
-                    : 'Tránsito lento en este tramo';
-            const catLabels = {
-              JAM: 'Congestión vehicular',
-              ROAD_WORK: 'Obras en la vía',
-              ROAD_CLOSURE: 'Cierre de vía',
-              ACCIDENT: 'Accidente reportado',
-              LANE_CLOSURE: 'Carril cerrado',
-              DANGEROUS_CONDITIONS: 'Condiciones peligrosas',
-              WEATHER: 'Clima adverso',
-            };
-            const causeLabel = catLabels[sec.category] || 'Congestión vehicular';
-            return (
-              <OrderedPolyline
-                key={`traffic-sec-${idx}-${sec.start}`}
-                order="front"
-                orderKey={`sec-${selectedRouteIdx}-${routeAlternatives.length}-${idx}`}
-                positions={segPoints}
-                pathOptions={{ color: segColor, weight: 5.2, opacity: 1, lineCap: 'round', lineJoin: 'round' }}
+    const activeFeatures = [];
+    if (route?.polyline?.length >= 2) {
+      const coords = toLngLatCoords(route.polyline);
+      if (coords.length >= 2) {
+        activeFeatures.push({
+          type: 'Feature',
+          properties: { travelMode: route.travelMode || 'driving' },
+          geometry: { type: 'LineString', coordinates: coords },
+        });
+      }
+    }
+    glMap.getSource('route-active-source')?.setData({
+      type: 'FeatureCollection',
+      features: activeFeatures,
+    });
+
+    const trafficFeatures = [];
+    if (route?.polyline?.length >= 2 && Array.isArray(route.trafficSections)) {
+      const catLabels = {
+        JAM: 'Congestión vehicular',
+        ROAD_WORK: 'Obras en la vía',
+        ROAD_CLOSURE: 'Cierre de vía',
+        ACCIDENT: 'Accidente reportado',
+        LANE_CLOSURE: 'Carril cerrado',
+        DANGEROUS_CONDITIONS: 'Condiciones peligrosas',
+        WEATHER: 'Clima adverso',
+      };
+      for (const sec of route.trafficSections) {
+        if (sec.level === 'light') continue;
+        const segPoints = route.polyline.slice(sec.start, sec.end + 1);
+        const coords = toLngLatCoords(segPoints);
+        if (coords.length < 2) continue;
+        const isHeavy = sec.level === 'heavy';
+        const delaySec = Number(sec.delaySeconds || 0);
+        const delayText =
+          delaySec >= 60
+            ? `+${Math.round(delaySec / 60)} min de retraso aprox.`
+            : delaySec > 0
+              ? `+${delaySec} s de retraso aprox.`
+              : isHeavy
+                ? 'Velocidad muy reducida en este tramo'
+                : 'Tránsito lento en este tramo';
+        trafficFeatures.push({
+          type: 'Feature',
+          properties: {
+            color: isHeavy ? '#ef4444' : '#f59e0b',
+            badge: isHeavy ? '🔴 Tráfico intenso' : '🟠 Tráfico moderado',
+            cause: catLabels[sec.category] || 'Congestión vehicular',
+            distText: formatDistance(computePolylineLengthMeters(segPoints)),
+            delayText,
+          },
+          geometry: { type: 'LineString', coordinates: coords },
+        });
+      }
+    }
+    glMap.getSource('route-traffic-source')?.setData({
+      type: 'FeatureCollection',
+      features: trafficFeatures,
+    });
+  }, [route, routeAlternatives, selectedRouteIdx, tripActive, styleVersion]);
+
+  // Seguimiento GPS en vivo directo desde LiveGpsLayer (sin re-renderizar RadarMap ni App)
+  const handleLiveCameraUpdate = useRef(null);
+  handleLiveCameraUpdate.current = (pos) => {
+    const s = latestRef.current;
+    if (!pos || !s.followGps) return;
+    if (Date.now() < userPausedUntilRef.current) return;
+    moveToGpsPosition(pos, s.drivingView, s.tripActive);
+  };
+  const stableLiveCameraCallback = useMemo(
+    () => (pos) => handleLiveCameraUpdate.current?.(pos),
+    []
+  );
+
+  // Posiciones de etiquetas flotantes de rutas alternas
+  const routeBadges = useMemo(() => {
+    if (tripActive || !routeAlternatives?.length) return [];
+    const placedPositions = [];
+    const candidateRatios = [0.5, 0.32, 0.68, 0.22, 0.78, 0.42, 0.58];
+    const items = [];
+
+    routeAlternatives.forEach((alt, idx) => {
+      const pts = alt?.polyline;
+      if (!pts || pts.length < 2) return;
+      let bestPos = pts[Math.floor(pts.length * 0.5)];
+      if (placedPositions.length > 0) {
+        let bestScore = -1;
+        for (const ratio of candidateRatios) {
+          const i = Math.min(pts.length - 1, Math.max(0, Math.floor(pts.length * ratio)));
+          const cand = pts[i];
+          let minDistSq = Infinity;
+          for (const prev of placedPositions) {
+            const dLat = cand[0] - prev[0];
+            const dLng = cand[1] - prev[1];
+            const dSq = dLat * dLat + dLng * dLng;
+            if (dSq < minDistSq) minDistSq = dSq;
+          }
+          if (minDistSq > bestScore) {
+            bestScore = minDistSq;
+            bestPos = cand;
+          }
+        }
+      }
+      placedPositions.push(bestPos);
+      items.push({
+        idx,
+        lat: bestPos[0],
+        lng: bestPos[1],
+        isSelected: idx === selectedRouteIdx,
+        durationMin: alt.durationMin,
+        distanceKm: alt.distanceKm,
+        travelMode: alt.travelMode,
+      });
+    });
+    return items;
+  }, [tripActive, routeAlternatives, selectedRouteIdx]);
+
+  return (
+    <div ref={containerRef} className="radar-map vector-active">
+      <MapLibreContext.Provider value={mapInstance}>
+        {mapInstance && (
+          <>
+            {/* Posición GPS del conductor (suscrita directo al store en vivo sin re-renderizar el mapa) */}
+            <LiveGpsLayer
+              map={mapInstance}
+              fallbackPosition={userPosition}
+              tripActive={tripActive}
+              routePolyline={route?.polyline}
+              bearing={bearing}
+              styleVersion={styleVersion}
+              onLiveCameraUpdate={stableLiveCameraCallback}
+            />
+
+            {/* Origen arrastrable */}
+            {origin && (
+              <MapLibreMarker
+                lat={origin.lat}
+                lng={origin.lng}
+                className="custom-origin-icon"
+                html={ORIGIN_HTML}
+                draggable={Boolean(onMoveOrigin)}
+                zIndex={32}
+                onDragEnd={onMoveOrigin}
               >
-                <Popup>
-                  <div className="radar-popup">
-                    <span className="popup-tag" style={{ background: segColor }}>
-                      {isHeavy ? '🔴 Tráfico intenso' : '🟠 Tráfico moderado'}
-                    </span>
-                    <h4>{causeLabel}</h4>
-                    <p className="popup-desc">
-                      Tramo afectado: <strong>{formatDistance(segMeters)}</strong>
-                      <br />
-                      {delayText}
-                    </p>
+                <div className="radar-popup">
+                  <strong>Punto de salida</strong>
+                  <p className="popup-desc" style={{ margin: '4px 0' }}>{origin.label}</p>
+                  <small>Puedes arrastrar este punto para ajustarlo</small>
+                </div>
+              </MapLibreMarker>
+            )}
+
+            {/* Destino arrastrable */}
+            {destination && (
+              <MapLibreMarker
+                lat={destination.lat}
+                lng={destination.lng}
+                className="custom-dest-icon"
+                html={DEST_HTML}
+                draggable={Boolean(onMoveDestination)}
+                zIndex={33}
+                onDragEnd={onMoveDestination}
+              >
+                <div className="radar-popup">
+                  <strong>Punto de llegada</strong>
+                  <p className="popup-desc" style={{ margin: '4px 0' }}>{destination.label}</p>
+                  <small style={{ display: 'block', marginBottom: '6px' }}>
+                    Arrastra la banderita para ubicar el punto exacto
+                  </small>
+                  <div className="popup-actions" style={{ flexWrap: 'wrap' }}>
+                    <a
+                      className="btn-confirm-popup"
+                      href={`https://wa.me/?text=${encodeURIComponent(
+                        `📍 ${destination.label}\n\nRadar Perú:\n${window.location.origin}/?lat=${Number(destination.lat).toFixed(6)}&lng=${Number(destination.lng).toFixed(6)}&label=${encodeURIComponent(destination.label || 'Ubicación')}\n\nGoogle Maps:\nhttps://www.google.com/maps/search/?api=1&query=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}\n\nWaze:\nhttps://waze.com/ul?ll=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}&navigate=yes`
+                      )}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      WhatsApp
+                    </a>
+                    <a
+                      className="btn-photo-popup"
+                      href={`https://www.google.com/maps/search/?api=1&query=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Maps
+                    </a>
+                    <a
+                      className="btn-photo-popup"
+                      href={`https://waze.com/ul?ll=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}&navigate=yes`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Waze
+                    </a>
+                    <a
+                      className="btn-photo-popup"
+                      href={`geo:${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}?q=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}(${encodeURIComponent(destination.label || 'Ubicación')})`}
+                    >
+                      Otra app
+                    </a>
                   </div>
-                </Popup>
-              </OrderedPolyline>
-            );
-          })}
-        </>
-      )}
-
-      {/* Radares y controles */}
-      <RadarMarkers radars={radars} repositionMode={repositionMode} renderRadar={(radar, position, sizeTier = 'md') => {
-        const meta = RADAR_META[radar.type] || RADAR_META.speed_camera;
-        const vMeta = VERIFICATION_META[radar.verification_status] || VERIFICATION_META.pending;
-        const icons = radarIcons[radar.type] || radarIcons.speed_camera;
-        return (
-          <Marker
-            key={`radar-${radar.id}-${repositionMode ? 'drag' : 'fix'}`}
-            position={position}
-            icon={repositionMode ? icons.draggable : (icons[sizeTier] || icons.md)}
-            draggable={repositionMode}
-            eventHandlers={
-              repositionMode
-                ? {
-                    dragend: (e) => {
-                      const pos = e.target.getLatLng();
-                      onMoveRadar(radar.id, pos.lat, pos.lng);
-                    },
-                  }
-                : undefined
-            }
-          >
-            <Popup>
-              <div className="radar-popup">
-                <div className="popup-badges">
-                  <span className="popup-tag" style={{ background: meta.color }}>
-                    {meta.label}
-                  </span>
-                  <span className={`popup-verify ${vMeta.className}`}>{vMeta.label}</span>
                 </div>
-                <h4>{radar.title}</h4>
-                {radar.road_name && <p className="popup-road">{radar.road_name}</p>}
-                {radar.speed_limit_kmh && (
-                  <p className="popup-limit">Límite: {radar.speed_limit_kmh} km/h</p>
-                )}
-                {radar.type === 'toll_booth' ? (
-                  <TollRates description={radar.description} radar={radar} />
-                ) : (
-                  radar.description && <p className="popup-desc">{radar.description}</p>
-                )}
+              </MapLibreMarker>
+            )}
 
-                <div className="popup-reliability">
-                  <span>🕒 Último avistamiento: {formatLastSeen(radar.last_seen_at || radar.created_at)}</span>
-                  <span>👍 {radar.confirmations ?? 1} usuarios la confirmaron</span>
-                </div>
+            {/* Etiquetas flotantes clicables con tiempo y km de cada ruta */}
+            {routeBadges.map((b) => {
+              const modeEmoji =
+                b.travelMode === 'bus' ? '🚌' : b.travelMode === 'walking' ? '🚶' : '🚗';
+              const placeLeft = b.idx % 2 === 1;
+              return (
+                <MapLibreMarker
+                  key={`route-badge-${b.idx}`}
+                  lat={b.lat}
+                  lng={b.lng}
+                  className="custom-route-badge"
+                  offset={placeLeft ? [-46, 0] : [46, 0]}
+                  zIndex={b.isSelected ? 45 : 38}
+                  html={`<button type="button" class="route-time-pill ${b.isSelected ? 'selected' : ''}"><strong>${modeEmoji} ${formatDuration(b.durationMin)}</strong><span>${b.distanceKm} km</span></button>`}
+                  onClick={() => onSelectRoute?.(b.idx)}
+                />
+              );
+            })}
 
-                {radar.photo_url && (
-                  <a href={radar.photo_url} target="_blank" rel="noreferrer" className="popup-photo-link">
-                    <img src={radar.photo_url} alt={radar.title} className="popup-photo" />
-                  </a>
-                )}
+            {/* Radares, peajes, semáforos y rompemuelles */}
+            <RadarMarkers
+              map={mapInstance}
+              radars={radars}
+              repositionMode={repositionMode}
+              onMoveRadar={onMoveRadar}
+              onConfirmRadar={onConfirmRadar}
+              onUploadRadarPhoto={onUploadRadarPhoto}
+              onReportRemovedRadar={onReportRemovedRadar}
+            />
 
-                <div className="popup-actions">
-                  <button
-                    type="button"
-                    className="btn-confirm-popup"
-                    onClick={() => onConfirmRadar(radar.id)}
-                  >
-                    Confirmar
-                  </button>
-                  <label className="btn-photo-popup">
-                    📷 Foto
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      hidden
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) onUploadRadarPhoto(radar.id, file);
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="btn-removed-popup"
-                    onClick={() => onReportRemovedRadar(radar.id)}
-                  >
-                    Ya no está
-                  </button>
-                </div>
-              </div>
-            </Popup>
-          </Marker>
-        );
-      }} />
+            {/* Incidentes de tráfico comunitario y TomTom */}
+            {showTrafficLayer && (
+              <TrafficMarkers
+                map={mapInstance}
+                incidents={trafficIncidents}
+                repositionMode={repositionMode}
+                onMoveTrafficIncident={onMoveTrafficIncident}
+                onConfirmTrafficIncident={onConfirmTrafficIncident}
+                onClearTrafficIncident={onClearTrafficIncident}
+              />
+            )}
 
-      {/* Incidentes de tráfico comunitario en vivo (y TomTom) */}
-      {showTrafficLayer && (
-        <TrafficMarkers
-          incidents={trafficIncidents}
-          repositionMode={repositionMode}
-          onMoveTrafficIncident={onMoveTrafficIncident}
-          onConfirmTrafficIncident={onConfirmTrafficIncident}
-          onClearTrafficIncident={onClearTrafficIncident}
-        />
-      )}
-
-      {/* Mapa de Grifos, Estacionamientos y Asistencia Vehicular */}
-      <PlacesMapLayers
-        showFuel={showFuelLayer}
-        showParking={showParkingLayer}
-        showAssistance={showAssistanceLayer}
-        repositionMode={repositionMode}
-        canEditPlaces={canEditPlaces}
-        onMovePlace={onMovePlace}
-        onDeletePlace={onDeletePlace}
-        fuelStations={fuelStations}
-        parkingLots={parkingLots}
-        roadsideServices={roadsideServices}
-        userPosition={userPosition}
-        onConfirmFuel={onConfirmFuel}
-        onUpdateFuelPrices={onUpdateFuelPrices}
-        onCreateFuel={onCreateFuel}
-        onUpdateParkingAvailability={onUpdateParkingAvailability}
-        onCreateParking={onCreateParking}
-        onConfirmAssistance={onConfirmAssistance}
-        onCreateAssistance={onCreateAssistance}
-        onUpdateAssistance={onUpdateAssistance}
-        onNavigateToPlace={onNavigateToPlace}
-      />
-    </MapContainer>
+            {/* Grifos, estacionamientos y auxilio vial */}
+            <PlacesMapLayers
+              showFuel={showFuelLayer}
+              showParking={showParkingLayer}
+              showAssistance={showAssistanceLayer}
+              repositionMode={repositionMode}
+              canEditPlaces={canEditPlaces}
+              onMovePlace={onMovePlace}
+              onDeletePlace={onDeletePlace}
+              fuelStations={fuelStations}
+              parkingLots={parkingLots}
+              roadsideServices={roadsideServices}
+              userPosition={userPosition}
+              onConfirmFuel={onConfirmFuel}
+              onUpdateFuelPrices={onUpdateFuelPrices}
+              onCreateFuel={onCreateFuel}
+              onUpdateParkingAvailability={onUpdateParkingAvailability}
+              onCreateParking={onCreateParking}
+              onConfirmAssistance={onConfirmAssistance}
+              onCreateAssistance={onCreateAssistance}
+              onUpdateAssistance={onUpdateAssistance}
+              onNavigateToPlace={onNavigateToPlace}
+            />
+          </>
+        )}
+      </MapLibreContext.Provider>
+    </div>
   );
 }
 
