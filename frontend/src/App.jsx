@@ -175,10 +175,10 @@ export default function App() {
   const [offlineMode, setOfflineMode] = useState(false);
 
   const [filterType, setFilterType] = useState('all');
-  const [showSpeedBumps, setShowSpeedBumps] = useState(true);
-  const [showFloodedLayer, setShowFloodedLayer] = useState(true);
-  const [showWorksLayer, setShowWorksLayer] = useState(true);
-  const [showTrafficLayer, setShowTrafficLayer] = useState(true);
+  const [showSpeedBumps, setShowSpeedBumps] = useState(false);
+  const [showFloodedLayer, setShowFloodedLayer] = useState(false);
+  const [showWorksLayer, setShowWorksLayer] = useState(false);
+  const [showTrafficLayer, setShowTrafficLayer] = useState(false);
   const [voiceAlerts, setVoiceAlerts] = useState(true);
   const [voiceMinorAlerts, setVoiceMinorAlerts] = useState(() => {
     try {
@@ -371,8 +371,8 @@ export default function App() {
   const [showParkingLayer, setShowParkingLayer] = useState(false);
   const [showAssistanceLayer, setShowAssistanceLayer] = useState(false);
   const [assistanceFilter, setAssistanceFilter] = useState('all');
-  const [mobileSheetOpen, setMobileSheetOpen] = useState(true);
-  const [desktopPanelCollapsed, setDesktopPanelCollapsed] = useState(false);
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [desktopPanelCollapsed, setDesktopPanelCollapsed] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuSection, setMenuSection] = useState(''); // '' | 'places' | 'alerts' | 'hazards' | 'report' | 'tools'
   const [showFullPlanner, setShowFullPlanner] = useState(false);
@@ -1122,10 +1122,10 @@ export default function App() {
 
   // Mostrar cámaras/peajes progresivamente al ampliar el mapa o cuando la ruta pasa por ahí
   // El filtro visual (filterType) y la capa de rompemuelles solo afectan los pines visibles, NO el conteo de la ruta.
-  // Rompemuelles (speed_bump) y semáforos (traffic_light) solo se muestran con zoom muy cercano (>= 16).
+  // Rompemuelles (speed_bump) y semáforos (traffic_light) solo se muestran con zoom muy cercano (>= 16.5).
   const visibleRadars = useMemo(() => {
     if (!radars.length) return [];
-    const CLOSE_ZOOM_MIN = 16;
+    const CLOSE_ZOOM_MIN = 16.5;
     const isCloseZoomOnly = (type) => type === 'speed_bump' || type === 'traffic_light';
     const baseRadars = radars.filter((radar) => {
       if (radar.type === 'speed_bump' && !showSpeedBumps) return false;
@@ -1219,10 +1219,10 @@ export default function App() {
     return byLayers.filter((inc) => inc.source !== 'tomtom' || mapZoom >= 15);
   }, [showTrafficLayer, trafficIncidents, showFloodedLayer, showWorksLayer, repositionMode, route, gpsActive, userPosition, mapZoom]);
 
-  // Alerta inteligente de proximidad (< 500 m) y límite de velocidad de la vía
+  // Alerta inteligente de proximidad (< 500 m) solo sobre iconos visibles en el mapa
   const nearestRadar = useMemo(
-    () => findNearestRadar(userPosition, radars),
-    [userPosition, radars]
+    () => findNearestRadar(userPosition, visibleRadars),
+    [userPosition, visibleRadars]
   );
 
   useEffect(() => () => roadLookupControllerRef.current?.abort(), []);
@@ -1352,20 +1352,24 @@ export default function App() {
     showToast(correction ? 'Límite guardado en este dispositivo' : 'Corrección retirada');
   }
 
-  // Radar a <= 300 m delante del vehículo en su misma vía (y sobre la ruta si hay ruta marcada)
+  // Radar a <= 300 m delante del vehículo: solo avisar por voz/pantalla si el icono está visible en el mapa
   const upcomingRadar = useMemo(
-    () => findUpcomingRadarOnPath(userPosition, radars, 300, route?.polyline),
-    [userPosition, radars, route]
+    () => findUpcomingRadarOnPath(userPosition, visibleRadars, 300, route?.polyline),
+    [userPosition, visibleRadars, route]
   );
 
-  // Incidente o vía cerrada a <= 300 m delante del vehículo sobre la ruta marcada
+  // Incidente o vía cerrada a <= 300 m delante del vehículo: solo si está visible (capa encendida)
   const upcomingTraffic = useMemo(
-    () => findUpcomingTrafficOnPath(userPosition, trafficIncidents, 300, route?.polyline),
-    [userPosition, trafficIncidents, route]
+    () => findUpcomingTrafficOnPath(userPosition, visibleTrafficIncidents, 300, route?.polyline),
+    [userPosition, visibleTrafficIncidents, route]
   );
 
   useEffect(() => {
     if (!upcomingRadar) {
+      // Si el icono dejó de estar visible (se apagó la capa o se ocultó por zoom), quitar también el aviso en pantalla
+      setActiveRadarAlert((prev) =>
+        prev && visibleRadars.some((r) => r.id === prev.id) ? prev : null
+      );
       // Si se alejó más de 350 m del último radar avisado, permitir nuevo aviso al regreso
       if (
         lastWarnedRadarRef.current !== null &&
@@ -1441,12 +1445,17 @@ export default function App() {
     };
   }, []);
 
-  // Alerta de incidente de tráfico / vía cerrada solo si la ruta marcada pasa por ahí (<= 300 m)
+  // Alerta de incidente de tráfico / vía cerrada solo si el icono está visible y pasa por la ruta (<= 300 m)
   useEffect(() => {
     if (!upcomingTraffic) {
-      if (!route?.polyline?.length) {
-        setActiveTrafficAlert(null);
-      }
+      setActiveTrafficAlert((prev) => {
+        if (!prev || !route?.polyline?.length) return null;
+        const prevKey = prev.id || `${prev.latitude},${prev.longitude}`;
+        const stillVisible = visibleTrafficIncidents.some(
+          (inc) => (inc.id || `${inc.latitude},${inc.longitude}`) === prevKey
+        );
+        return stillVisible ? prev : null;
+      });
       return;
     }
 
@@ -3776,9 +3785,12 @@ export default function App() {
                             setRepositionMode((v) => {
                               const next = !v;
                               if (next) {
+                                setMobileSheetOpen(false);
+                                setDesktopPanelCollapsed(true);
                                 setAutoRotateGps(false);
                                 setBearing(0);
                                 setFollowGps(false);
+                                setTimeout(() => window.dispatchEvent(new Event('resize')), 260);
                               }
                               showToast(
                                 next
