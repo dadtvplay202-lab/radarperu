@@ -101,7 +101,13 @@ function userCarHtml(angleDeg = 0) {
 
 const USER_GPS_HTML = '<div class="gps-dot"><div class="gps-pulse"></div></div>';
 const ORIGIN_HTML = '<div class="origin-pin">A</div>';
-const DEST_HTML = '<div class="dest-pin">🏁</div>';
+const DEST_HTML = `<div class="dest-pin-svg" aria-label="Destino">
+  <svg viewBox="0 0 40 52" width="26" height="34" xmlns="http://www.w3.org/2000/svg" style="display:block;filter:drop-shadow(0 2px 3px rgba(15,23,42,0.35))">
+    <path d="M20 2.5C10.9 2.5 3.5 9.9 3.5 19c0 11.8 13.7 25.3 15.5 27.1.55.55 1.45.55 2 0C22.8 44.3 36.5 30.8 36.5 19 36.5 9.9 29.1 2.5 20 2.5z" fill="#ef4444" stroke="#ffffff" stroke-width="2.4"/>
+    <circle cx="20" cy="19" r="6.2" fill="#ffffff"/>
+    <circle cx="20" cy="19" r="2.8" fill="#dc2626"/>
+  </svg>
+</div>`;
 
 function TollRates({ description, radar }) {
   const lines = String(description || '')
@@ -611,6 +617,7 @@ const LiveGpsLayer = memo(function LiveGpsLayer({
   }, [pos, tripActive, routePolyline]);
 
   useEffect(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
     if (!map || !ensureRouteAndGpsLayers(map)) return;
     const src = map.getSource('gps-accuracy-source');
     if (!src) return;
@@ -622,6 +629,7 @@ const LiveGpsLayer = memo(function LiveGpsLayer({
   }, [map, gpsDisplay, styleVersion]);
 
   useEffect(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
     if (pos) {
       onLiveCameraUpdate?.(pos);
     }
@@ -679,6 +687,7 @@ function RadarMap({
   onZoomChange,
   onMapClick,
   showTrafficLayer = true,
+  darkMode = false,
   showFuelLayer = false,
   showParkingLayer = false,
   showAssistanceLayer = false,
@@ -721,6 +730,7 @@ function RadarMap({
     tripActive,
     bearing,
     showTrafficLayer,
+    darkMode,
     trafficTileUrl,
     onMapClick,
     onSelectRoute,
@@ -735,6 +745,7 @@ function RadarMap({
     tripActive,
     bearing,
     showTrafficLayer,
+    darkMode,
     trafficTileUrl,
     onMapClick,
     onSelectRoute,
@@ -742,9 +753,16 @@ function RadarMap({
     onZoomChange,
   };
 
-  const moveToGpsPosition = (pos, isDriving, isTrip, bearingOverride = null) => {
+  const isMobileRef = useRef(
+    typeof window !== 'undefined' &&
+      (Boolean(window.Capacitor?.isNativePlatform?.()) || window.innerWidth <= 820)
+  );
+
+  const moveToGpsPosition = (pos, isDriving, isTrip, bearingOverride = null, animate = false) => {
     const glMap = mapRef.current;
     if (!glMap || !pos) return;
+    // Pausa total de cámara GPU si la pantalla está apagada o la app está en segundo plano
+    if (typeof document !== 'undefined' && document.hidden) return;
     let targetLat = pos.lat;
     let targetLng = pos.lng;
 
@@ -773,14 +791,23 @@ function RadarMap({
 
     isProgrammaticMoveRef.current = true;
     const nextZoom = Math.max(glMap.getZoom(), desiredGlZoom);
-    glMap.easeTo({
-      center: [targetLng, targetLat],
-      zoom: nextZoom,
-      duration: 300,
-    });
+    // FPS dinámicos estilo Google Maps: jumpTo (1 solo cuadro GPU) en seguimiento GPS continuo;
+    // easeTo animado solo en acciones puntuales del usuario (botón Centrar GPS).
+    if (animate) {
+      glMap.easeTo({
+        center: [targetLng, targetLat],
+        zoom: nextZoom,
+        duration: 260,
+      });
+    } else {
+      glMap.jumpTo({
+        center: [targetLng, targetLat],
+        zoom: nextZoom,
+      });
+    }
     setTimeout(() => {
       isProgrammaticMoveRef.current = false;
-    }, 360);
+    }, animate ? 320 : 60);
   };
 
   // Inicializar una sola instancia nativa de MapLibre GL (sin Leaflet encima)
@@ -809,9 +836,9 @@ function RadarMap({
       attributionControl: false,
       fadeDuration: 0,
       preserveDrawingBuffer: false,
-      maxTileCacheSize: 50,
+      maxTileCacheSize: isMobile ? 90 : 60,
       pixelRatio: isMobile
-        ? Math.min(window.devicePixelRatio || 1, 1.5)
+        ? Math.min(window.devicePixelRatio || 1, 1.15)
         : Math.min(window.devicePixelRatio || 1, 2),
       renderWorldCopies: false,
       crossSourceCollisions: false,
@@ -821,11 +848,12 @@ function RadarMap({
     setMapInstance(glMap);
 
     const onStyleLoad = () => {
-      tuneMapLibreLabelLayers(glMap);
+      tuneMapLibreLabelLayers(glMap, latestRef.current.darkMode);
       ensureMapLibreTrafficLayer(
         glMap,
         latestRef.current.trafficTileUrl,
-        latestRef.current.showTrafficLayer
+        latestRef.current.showTrafficLayer,
+        isMobile
       );
       ensureRouteAndGpsLayers(glMap);
       setStyleVersion((v) => v + 1);
@@ -1017,8 +1045,15 @@ function RadarMap({
   useEffect(() => {
     const glMap = mapRef.current;
     if (!glMap || !glMap.getStyle()?.layers?.length) return;
-    ensureMapLibreTrafficLayer(glMap, trafficTileUrl, showTrafficLayer);
+    ensureMapLibreTrafficLayer(glMap, trafficTileUrl, showTrafficLayer, isMobileRef.current);
   }, [showTrafficLayer, trafficTileUrl, styleVersion]);
+
+  // Cambiar entre Modo Día y Modo Oscuro (AMOLED) instantáneamente sin recargar el mapa
+  useEffect(() => {
+    const glMap = mapRef.current;
+    if (!glMap || !glMap.getStyle()?.layers?.length) return;
+    tuneMapLibreLabelLayers(glMap, darkMode);
+  }, [darkMode, styleVersion]);
 
   // Limpiar pausa manual al apagar GPS
   useEffect(() => {
@@ -1039,7 +1074,7 @@ function RadarMap({
         clearTimeout(recenterTimerRef.current);
         recenterTimerRef.current = null;
       }
-      moveToGpsPosition(userPosition, drivingView, tripActive);
+      moveToGpsPosition(userPosition, drivingView, tripActive, null, true);
     }
   }, [recenterGpsKey]);
 
@@ -1055,7 +1090,7 @@ function RadarMap({
       }
       if (Date.now() < userPausedUntilRef.current) return;
       if (gpsActive && userPosition && (drivingView || tripActive || followGps)) {
-        moveToGpsPosition(userPosition, drivingView, tripActive);
+        moveToGpsPosition(userPosition, drivingView, tripActive, null, true);
       }
     }, 150);
     return () => clearTimeout(t);
@@ -1298,7 +1333,7 @@ function RadarMap({
   }, [tripActive, routeAlternatives, selectedRouteIdx]);
 
   return (
-    <div ref={containerRef} className="radar-map vector-active">
+    <div ref={containerRef} className={`radar-map vector-active ${darkMode ? 'map-amoled-dark' : ''}`}>
       <MapLibreContext.Provider value={mapInstance}>
         {mapInstance && (
           <>
@@ -1332,15 +1367,16 @@ function RadarMap({
               </MapLibreMarker>
             )}
 
-            {/* Destino arrastrable */}
+            {/* Destino arrastrable (pin rojo de alta visibilidad apuntando al punto exacto) */}
             {destination && (
               <MapLibreMarker
                 lat={destination.lat}
                 lng={destination.lng}
                 className="custom-dest-icon"
                 html={DEST_HTML}
+                anchor="bottom"
                 draggable={Boolean(onMoveDestination)}
-                zIndex={33}
+                zIndex={36}
                 onDragEnd={onMoveDestination}
               >
                 <div className="radar-popup">

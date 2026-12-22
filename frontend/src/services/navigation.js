@@ -386,11 +386,39 @@ export async function fetchDrivingRoute(origin, destination, options = {}) {
 
   const allCandidates = [...scored];
 
-  // Buscar rutas en L por avenidas principales si faltan alternativas (< 3) o si corta por calles internas
+/**
+ * Detecta si una ruta sintética con punto intermedio [origin, wp, destination]
+ * entra a un callejón/playa sin salida y regresa por la misma vía (vuelta en U en el waypoint).
+ */
+function hasWaypointDeadEndUTurn(osrmRoute) {
+  const legs = osrmRoute?.legs;
+  if (!Array.isArray(legs) || legs.length < 2) return false;
+  const leg0Steps = legs[0]?.steps || [];
+  const leg1Steps = legs[1]?.steps || [];
+  const lastIn = leg0Steps.length >= 2 ? leg0Steps[leg0Steps.length - 2] : leg0Steps[0];
+  const firstOut = leg1Steps[0];
+  if (!lastIn || !firstOut) return false;
+
+  const modOut = String(firstOut.maneuver?.modifier || '').toLowerCase();
+  if (modOut === 'uturn') return true;
+
+  const bIn = lastIn.maneuver?.bearing_after;
+  const bOut = firstOut.maneuver?.bearing_after;
+  if (typeof bIn === 'number' && typeof bOut === 'number') {
+    const diff = Math.abs((((bOut - bIn) % 360) + 540) % 360 - 180);
+    // Giro de ~180° al salir del punto intermedio = callejón sin salida / ida y vuelta inútil
+    if (diff >= 150) return true;
+  }
+  return false;
+}
+
+  // Buscar rutas en L por avenidas principales SOLO en viajes urbanos (500 m a 18 km);
+  // en carreteras largas (> 18 km) las esquinas sintéticas pueden caer en el mar o penínsulas sin salida.
   const directDist = haversineMeters(origin.lat, origin.lng, destination.lat, destination.lng);
   if (
     best.hits.length === 0 &&
     directDist > 500 &&
+    directDist <= 18000 &&
     (allCandidates.length < 3 || best.sideStreetMeters > 220)
   ) {
     const cornerWaypoints = [
@@ -408,6 +436,7 @@ export async function fetchDrivingRoute(origin, destination, options = {}) {
       cornerWaypoints.map(async (wp) => {
         try {
           const aveRoutes = await queryOsrmWaypoints([origin, wp, destination], false, osrmProfile);
+          if (!aveRoutes[0] || hasWaypointDeadEndUTurn(aveRoutes[0])) return null;
           return scoreOsrmRoute(aveRoutes[0], closedList, origin, destination, learnedMap);
         } catch {
           return null;
@@ -466,6 +495,7 @@ export async function fetchDrivingRoute(origin, destination, options = {}) {
         };
         try {
           const detRoutes = await queryOsrmWaypoints([origin, wp, destination], false, osrmProfile);
+          if (!detRoutes[0] || hasWaypointDeadEndUTurn(detRoutes[0])) return null;
           return scoreOsrmRoute(detRoutes[0], closedList, origin, destination, learnedMap);
         } catch {
           return null;
@@ -1007,14 +1037,17 @@ export function inferSpeedLimitFromRoad({ roadName, highway, maxspeed } = {}) {
   const hw = String(highway || '').replace(/_link$/, '');
 
   // Panamericana Norte / Sur (PE-1N / PE-1S) en todo el Perú: 90 a 100 km/h
-  // (corrige tramos con maxspeed=70 desactualizado en OSM o prefijo "Avenida Panamericana")
-  if (name && /\b(panamericana|pe-1n|pe-1s|pe-1)\b/.test(name)) {
+  // Excluir "Antigua Panamericana" (es avenida urbana = 50 km/h, ej. Huaura/Huacho, Lurín, Chancay)
+  if (
+    name &&
+    /\b(panamericana|pe-1n|pe-1s|pe-1)\b/.test(name) &&
+    !/\bantigua\s+panamericana\b/.test(name)
+  ) {
     if (parsedMax && parsedMax >= 90 && parsedMax <= 100) return parsedMax;
     return hw === 'trunk' ? 90 : 100;
   }
 
-  if (parsedMax) return parsedMax;
-
+  // Excepciones de vías rápidas / autopistas / carreteras antes de la regla general de avenidas
   if (name) {
     if (/\b(interoceanica|carretera)\b/.test(name)) {
       return 100;
@@ -1028,13 +1061,19 @@ export function inferSpeedLimitFromRoad({ roadName, highway, maxspeed } = {}) {
     if (/\bcosta verde\b/.test(name)) {
       return 60;
     }
-    if (/\b(av\.?|avenida|prolongacion)\b/.test(name)) {
+    // Regla MTC Perú (D.S. 025-2021-MTC): todas las avenidas del Perú = 50 km/h
+    // (prevalece sobre etiquetas OSM desactualizadas de 40/60/100 km/h)
+    if (/\b(av\.?|avenida|avda\.?|prolongacion)\b/.test(name)) {
       return 50;
     }
+    // Regla MTC Perú (D.S. 025-2021-MTC): todas las calles, jirones y pasajes = 30 km/h
+    // (prevalece sobre etiquetas OSM desactualizadas de 40/50/60 km/h)
     if (/\b(jr\.?|jiron|calle|ca\.?|pasaje|psje|mz\.?|urb\.?)\b/.test(name)) {
       return 30;
     }
   }
+
+  if (parsedMax) return parsedMax;
 
   if (hw === 'motorway') return 100;
   if (hw === 'trunk') return 90;

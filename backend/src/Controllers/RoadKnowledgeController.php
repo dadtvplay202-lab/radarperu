@@ -482,13 +482,35 @@ final class RoadKnowledgeController
 
     private function buildStreetTokenConditions(string $alias, array $tokens, string $prefix, array &$params): array
     {
+        $aliases = [
+            'cuzco' => ['cusco', 'cuzco'],
+            'cusco' => ['cusco', 'cuzco'],
+            'nasca' => ['nazca', 'nasca'],
+            'nazca' => ['nazca', 'nasca'],
+            'isaguirre' => ['izaguirre', 'isaguirre'],
+            'izaguirre' => ['izaguirre', 'isaguirre'],
+            'benavidez' => ['benavides', 'benavidez'],
+            'benavides' => ['benavides', 'benavidez'],
+            'velazquez' => ['velasquez', 'velazquez'],
+            'velasquez' => ['velasquez', 'velazquez'],
+            'vazquez' => ['vasquez', 'vazquez'],
+            'vasquez' => ['vasquez', 'vazquez'],
+            'pisarro' => ['pizarro', 'pisarro'],
+            'chaves' => ['chavez', 'chaves'],
+            'sanches' => ['sanchez', 'sanches'],
+            'panamericana' => ['panamericana', 'alfredo mendiola'],
+        ];
         $conds = [];
         foreach ($tokens as $i => $tok) {
             $key = ':' . $prefix . $i;
-            if ($tok === 'panamericana') {
-                $conds[] = "({$alias}.street_name LIKE {$key} OR {$alias}.street_name LIKE :{$prefix}m{$i})";
-                $params[$key] = '%panamericana%';
-                $params[':' . $prefix . 'm' . $i] = '%alfredo mendiola%';
+            if (isset($aliases[$tok])) {
+                $orParts = [];
+                foreach ($aliases[$tok] as $j => $variant) {
+                    $vKey = ':' . $prefix . $i . 'v' . $j;
+                    $orParts[] = "{$alias}.street_name LIKE {$vKey}";
+                    $params[$vKey] = '%' . $variant . '%';
+                }
+                $conds[] = '(' . implode(' OR ', $orParts) . ')';
             } elseif (preg_match('/^(calle|avenida|jiron|pasaje)\s+(\d{1,4}[a-z]?|[a-z])$/', $tok) === 1) {
                 // Evitar que "calle 2" se confunda con "calle 25" o "calle 18" con "calle 180"
                 $keyEnd = ':' . $prefix . 'e' . $i;

@@ -52,19 +52,19 @@ export function requestBackgroundNotifications() {
   }
 }
 
-export function startBackgroundSession({
+export async function startBackgroundSession({
   subtitle = 'GPS y alertas de radar activos',
   onStop,
   onNativeLocation,
 } = {}) {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined') return false;
   keepAliveActive = true;
 
   if (typeof onNativeLocation === 'function') {
     nativeLocationCallback = onNativeLocation;
   }
 
-  // En APK Android (Capacitor), iniciar Foreground Service real de ubicación (LocationManager + WakeLock)
+  // En APK Android (Capacitor), iniciar Foreground Service real con FusedLocationProvider + WakeLock.
   // No reproducir pista de audio silenciosa en bucle en el APK para ahorrar batería y evitar calentamiento.
   const nativeBg = getNativeBgNav();
   if (nativeBg?.start) {
@@ -77,15 +77,13 @@ export function startBackgroundSession({
           }
         });
       }
-      nativeBg
-        .start({
-          title: 'FADE • Navegación GPS activa',
-          subtitle,
-        })
-        .catch(() => {});
-      return;
+      const res = await nativeBg.start({
+        title: 'FADE • Navegación GPS activa',
+        subtitle,
+      });
+      return Boolean(res?.started);
     } catch {
-      // Continuar con respaldo web
+      return false;
     }
   }
 

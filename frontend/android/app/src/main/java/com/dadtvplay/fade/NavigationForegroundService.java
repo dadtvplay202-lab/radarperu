@@ -18,13 +18,21 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.LocationRequest;
+import com.google.android.gms.location.LocationResult;
+import com.google.android.gms.location.LocationServices;
+import com.google.android.gms.location.Priority;
 
 /**
- * Servicio en primer plano (Foreground Service) de ubicación para mantener
- * el GPS, los avisos de velocidad, giros y radares activos cuando el usuario
- * cambia a otra app o bloquea la pantalla del celular/tablet.
+ * Servicio en primer plano (Foreground Service) con GPS fusionado adaptativo
+ * (FusedLocationProviderClient, el mismo motor de bajo consumo que Google Maps):
+ *  - En movimiento: alta precisión cada 2.5 s / 5 m.
+ *  - Detenido (>= 30 s a < 2 km/h): baja automáticamente a modo ahorro (8 s / 10 m) para reducir calor y batería.
+ *  - Respaldo automático a LocationManager si el dispositivo no cuenta con Google Play Services.
  */
 public class NavigationForegroundService extends Service {
 
@@ -36,6 +44,7 @@ public class NavigationForegroundService extends Service {
 
     private static final String CHANNEL_ID = "fade_nav_channel";
     private static final int NOTIFICATION_ID = 4102;
+    private static final long IDLE_SWITCH_MS = 30000L;
 
     public interface LocationCallback {
         void onLocation(Location location);
@@ -43,6 +52,12 @@ public class NavigationForegroundService extends Service {
 
     private static volatile boolean running = false;
     private static volatile LocationCallback locationCallback = null;
+
+    private FusedLocationProviderClient fusedClient;
+    private com.google.android.gms.location.LocationCallback fusedCallback;
+    private boolean usingFused = false;
+    private boolean lowPowerMode = false;
+    private long lastMovingAtMs = 0L;
 
     private LocationManager locationManager;
     private LocationListener gpsListener;
@@ -64,6 +79,11 @@ public class NavigationForegroundService extends Service {
         super.onCreate();
         createNotificationChannel();
         locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        try {
+            fusedClient = LocationServices.getFusedLocationProviderClient(this);
+        } catch (Exception ignored) {
+            fusedClient = null;
+        }
     }
 
     @Override
@@ -99,13 +119,14 @@ public class NavigationForegroundService extends Service {
                 startForeground(NOTIFICATION_ID, notif);
             }
         } catch (Exception e) {
-            // Si falta permiso de ubicación en segundo plano o FGS, no cerrar la app
             running = false;
             stopSelf();
             return START_NOT_STICKY;
         }
 
         running = true;
+        lastMovingAtMs = System.currentTimeMillis();
+        lowPowerMode = false;
         acquireWakeLock();
         startLocationUpdates();
         return START_STICKY;
@@ -121,7 +142,6 @@ public class NavigationForegroundService extends Service {
                 }
             }
             if (wakeLock != null && !wakeLock.isHeld()) {
-                // Máximo 8 horas de viaje continuo como seguridad de batería
                 wakeLock.acquire(8 * 60 * 60 * 1000L);
             }
         } catch (Exception ignored) {
@@ -138,7 +158,6 @@ public class NavigationForegroundService extends Service {
     }
 
     private void startLocationUpdates() {
-        if (locationManager == null) return;
         boolean hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
             == PackageManager.PERMISSION_GRANTED;
         boolean hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
@@ -146,6 +165,68 @@ public class NavigationForegroundService extends Service {
         if (!hasFine && !hasCoarse) return;
 
         stopLocationUpdates();
+
+        if (fusedClient != null && startFusedUpdates(false)) {
+            usingFused = true;
+            return;
+        }
+
+        usingFused = false;
+        startLegacyLocationManager(hasFine);
+    }
+
+    private boolean startFusedUpdates(boolean idleMode) {
+        if (fusedClient == null) return false;
+        try {
+            if (fusedCallback != null) {
+                fusedClient.removeLocationUpdates(fusedCallback);
+            }
+            lowPowerMode = idleMode;
+
+            LocationRequest request = idleMode
+                ? new LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 8000L)
+                    .setMinUpdateIntervalMillis(5000L)
+                    .setMinUpdateDistanceMeters(10.0f)
+                    .build()
+                : new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2500L)
+                    .setMinUpdateIntervalMillis(1500L)
+                    .setMinUpdateDistanceMeters(5.0f)
+                    .build();
+
+            fusedCallback = new com.google.android.gms.location.LocationCallback() {
+                @Override
+                public void onLocationResult(@NonNull LocationResult result) {
+                    Location loc = result.getLastLocation();
+                    if (loc == null) return;
+                    adjustAdaptivePower(loc);
+                    dispatchLocation(loc);
+                }
+            };
+
+            fusedClient.requestLocationUpdates(request, fusedCallback, Looper.getMainLooper());
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void adjustAdaptivePower(Location loc) {
+        if (!usingFused || !running) return;
+        long now = System.currentTimeMillis();
+        float speedKmh = loc.hasSpeed() ? loc.getSpeed() * 3.6f : 0f;
+
+        if (speedKmh >= 3.0f) {
+            lastMovingAtMs = now;
+            if (lowPowerMode) {
+                startFusedUpdates(false);
+            }
+        } else if (!lowPowerMode && (now - lastMovingAtMs) >= IDLE_SWITCH_MS) {
+            startFusedUpdates(true);
+        }
+    }
+
+    private void startLegacyLocationManager(boolean hasFine) {
+        if (locationManager == null) return;
 
         gpsListener = new LocationListener() {
             @Override
@@ -172,8 +253,8 @@ public class NavigationForegroundService extends Service {
             if (hasFine && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 locationManager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
-                    2000L,
-                    4.0f,
+                    2500L,
+                    5.0f,
                     gpsListener,
                     Looper.getMainLooper()
                 );
@@ -182,14 +263,13 @@ public class NavigationForegroundService extends Service {
         } catch (Exception ignored) {
         }
 
-        // Usar NETWORK_PROVIDER solo como respaldo si GPS no está disponible (evita doble radio y calentamiento)
         if (!gpsEnabled) {
             try {
                 if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                     locationManager.requestLocationUpdates(
                         LocationManager.NETWORK_PROVIDER,
-                        4000L,
-                        8.0f,
+                        5000L,
+                        10.0f,
                         netListener,
                         Looper.getMainLooper()
                     );
@@ -208,6 +288,14 @@ public class NavigationForegroundService extends Service {
     }
 
     private void stopLocationUpdates() {
+        if (fusedClient != null && fusedCallback != null) {
+            try {
+                fusedClient.removeLocationUpdates(fusedCallback);
+            } catch (Exception ignored) {
+            }
+            fusedCallback = null;
+        }
+        usingFused = false;
         if (locationManager == null) return;
         try {
             if (gpsListener != null) {
@@ -254,11 +342,11 @@ public class NavigationForegroundService extends Service {
     private Notification buildNotification(String title, String subtitle) {
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+            flags |= PendingIntent.FLAG_IMMUTABLE;
         }
-        PendingIntent contentIntent = PendingIntent.getActivity(this, 0, openIntent, piFlags);
+        PendingIntent contentIntent = PendingIntent.getActivity(this, 0, openIntent, flags);
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
@@ -268,7 +356,6 @@ public class NavigationForegroundService extends Service {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(contentIntent)
             .build();
     }

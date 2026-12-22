@@ -42,7 +42,7 @@ const LABEL_MINZOOM = {
   waterway_line_label: 10.5,
 };
 
-export function tuneMapLibreLabelLayers(glMap) {
+export function tuneMapLibreLabelLayers(glMap, darkMode = false) {
   const layers = glMap.getStyle()?.layers || [];
   for (const layer of layers) {
     if (layer.id === 'building-3d') {
@@ -53,33 +53,64 @@ export function tuneMapLibreLabelLayers(glMap) {
       }
       continue;
     }
-    if (layer.id === 'building') {
+    if (layer.type === 'background') {
       try {
-        glMap.setPaintProperty(layer.id, 'fill-color', '#eeede8');
-        glMap.setPaintProperty(layer.id, 'fill-outline-color', '#e4e2da');
-        glMap.setPaintProperty(layer.id, 'fill-opacity', 0.5);
+        glMap.setPaintProperty(layer.id, 'background-color', darkMode ? '#000000' : '#f2efe9');
       } catch {
         // Ignorar
       }
       continue;
     }
+    if (layer.type === 'fill') {
+      const id = layer.id;
+      try {
+        if (id === 'building') {
+          glMap.setPaintProperty(id, 'fill-color', darkMode ? '#111827' : '#eeede8');
+          glMap.setPaintProperty(id, 'fill-outline-color', darkMode ? '#1e293b' : '#e4e2da');
+          glMap.setPaintProperty(id, 'fill-opacity', darkMode ? 0.55 : 0.5);
+        } else if (id.includes('water')) {
+          glMap.setPaintProperty(id, 'fill-color', darkMode ? '#061529' : '#aad3df');
+        } else if (id.includes('park') || id.includes('grass') || id.includes('wood') || id.includes('landcover')) {
+          glMap.setPaintProperty(id, 'fill-color', darkMode ? '#06130c' : '#d8ead2');
+        } else if (id.includes('landuse') || id.includes('residential') || id.includes('industrial') || id.includes('commercial')) {
+          glMap.setPaintProperty(id, 'fill-color', darkMode ? '#080c14' : '#eae6de');
+        }
+      } catch {
+        // Ignorar
+      }
+      continue;
+    }
+    // Cambiar pistas amarillas/naranjas del mapa base a gris/azul neutro (Día) o oscuro nítido (AMOLED)
+    // para que jamás se confundan con el color ámbar/rojo del tráfico en vivo.
     if (layer.type === 'line') {
       const id = layer.id;
       try {
-        if (id.includes('motorway_casing') || id.includes('motorway_link_casing')) {
-          glMap.setPaintProperty(id, 'line-color', '#7890ad');
+        if (id.includes('waterway')) {
+          glMap.setPaintProperty(id, 'line-color', darkMode ? '#0b2545' : '#8ec5e8');
+        } else if (id.includes('motorway_casing') || id.includes('motorway_link_casing')) {
+          glMap.setPaintProperty(id, 'line-color', darkMode ? '#334155' : '#7890ad');
         } else if (
           id.includes('trunk_primary_casing') ||
           id.includes('secondary_tertiary_casing') ||
           id.includes('_link_casing')
         ) {
-          glMap.setPaintProperty(id, 'line-color', '#b8c4d2');
+          glMap.setPaintProperty(id, 'line-color', darkMode ? '#1e293b' : '#b8c4d2');
         } else if (id.endsWith('_motorway') || id.endsWith('_motorway_link')) {
-          glMap.setPaintProperty(id, 'line-color', id.startsWith('tunnel_') ? '#b4c5d8' : '#96aec9');
+          glMap.setPaintProperty(
+            id,
+            'line-color',
+            darkMode ? '#475569' : id.startsWith('tunnel_') ? '#b4c5d8' : '#96aec9'
+          );
         } else if (id.endsWith('_trunk_primary')) {
-          glMap.setPaintProperty(id, 'line-color', '#dce4ee');
+          glMap.setPaintProperty(id, 'line-color', darkMode ? '#334155' : '#dce4ee');
         } else if (id.endsWith('_secondary_tertiary') || id.endsWith('_link')) {
-          glMap.setPaintProperty(id, 'line-color', '#edf1f6');
+          glMap.setPaintProperty(id, 'line-color', darkMode ? '#1f2937' : '#edf1f6');
+        } else if (id.includes('road') || id.includes('minor') || id.includes('service')) {
+          if (darkMode) {
+            glMap.setPaintProperty(id, 'line-color', id.includes('casing') ? '#0f172a' : '#182234');
+          } else {
+            glMap.setPaintProperty(id, 'line-color', id.includes('casing') ? '#d5dde6' : '#ffffff');
+          }
         }
       } catch {
         // Ignorar
@@ -152,15 +183,15 @@ export function tuneMapLibreLabelLayers(glMap) {
           glMap.setLayoutProperty(layer.id, 'symbol-spacing', 240);
           glMap.setLayoutProperty(layer.id, 'text-padding', 2);
         }
-        glMap.setPaintProperty(layer.id, 'text-color', '#0f172a');
-        glMap.setPaintProperty(layer.id, 'text-halo-color', '#ffffff');
+        glMap.setPaintProperty(layer.id, 'text-color', darkMode ? '#e2e8f0' : '#0f172a');
+        glMap.setPaintProperty(layer.id, 'text-halo-color', darkMode ? '#000000' : '#ffffff');
         glMap.setPaintProperty(layer.id, 'text-halo-width', 2);
         glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
       } else if (layer.id === 'highway-shield-non-us') {
         glMap.setLayoutProperty(layer.id, 'symbol-spacing', 380);
       } else if (layer.id === 'poi_transit') {
-        glMap.setPaintProperty(layer.id, 'text-color', '#1d4ed8');
-        glMap.setPaintProperty(layer.id, 'text-halo-color', '#ffffff');
+        glMap.setPaintProperty(layer.id, 'text-color', darkMode ? '#60a5fa' : '#1d4ed8');
+        glMap.setPaintProperty(layer.id, 'text-halo-color', darkMode ? '#000000' : '#ffffff');
         glMap.setPaintProperty(layer.id, 'text-halo-width', 1.8);
         glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
       } else if (layer.id.startsWith('poi_')) {
@@ -168,25 +199,25 @@ export function tuneMapLibreLabelLayers(glMap) {
           'match',
           ['get', 'class'],
           ['hospital', 'clinic', 'doctors', 'pharmacy', 'dentist', 'veterinary'],
-          '#dc2626',
+          darkMode ? '#f87171' : '#dc2626',
           ['restaurant', 'fast_food', 'cafe', 'bar', 'bakery', 'ice_cream', 'pub', 'biergarten'],
-          '#d97706',
+          darkMode ? '#fbbf24' : '#d97706',
           ['park', 'garden', 'pitch', 'stadium', 'playground', 'cemetery', 'zoo', 'camp_site', 'golf_course', 'swimming_pool', 'leisure', 'theme_park'],
-          '#15803d',
+          darkMode ? '#4ade80' : '#15803d',
           ['shop', 'grocery', 'supermarket', 'mall', 'marketplace', 'department_store', 'clothing_store', 'bank', 'atm', 'fuel', 'convenience', 'hardware', 'car'],
-          '#1d4ed8',
+          darkMode ? '#60a5fa' : '#1d4ed8',
           ['museum', 'monument', 'castle', 'theatre', 'cinema', 'art_gallery', 'library', 'place_of_worship', 'attraction', 'historic', 'tourism', 'gallery'],
-          '#7e22ce',
+          darkMode ? '#c084fc' : '#7e22ce',
           ['school', 'college', 'university', 'kindergarten'],
-          '#475569',
-          '#334155',
+          darkMode ? '#94a3b8' : '#475569',
+          darkMode ? '#cbd5e1' : '#334155',
         ]);
-        glMap.setPaintProperty(layer.id, 'text-halo-color', '#ffffff');
+        glMap.setPaintProperty(layer.id, 'text-halo-color', darkMode ? '#000000' : '#ffffff');
         glMap.setPaintProperty(layer.id, 'text-halo-width', 1.8);
         glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
       } else if (layer.id.startsWith('waterway') || layer.id.startsWith('water_name')) {
-        glMap.setPaintProperty(layer.id, 'text-color', '#0369a1');
-        glMap.setPaintProperty(layer.id, 'text-halo-color', '#e0f2fe');
+        glMap.setPaintProperty(layer.id, 'text-color', darkMode ? '#38bdf8' : '#0369a1');
+        glMap.setPaintProperty(layer.id, 'text-halo-color', darkMode ? '#061529' : '#e0f2fe');
         glMap.setPaintProperty(layer.id, 'text-halo-width', 1.5);
         glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
       } else if (layer.id.startsWith('label_')) {
@@ -204,8 +235,8 @@ export function tuneMapLibreLabelLayers(glMap) {
             14,
           ]);
         }
-        glMap.setPaintProperty(layer.id, 'text-color', '#0f172a');
-        glMap.setPaintProperty(layer.id, 'text-halo-color', '#ffffff');
+        glMap.setPaintProperty(layer.id, 'text-color', darkMode ? '#f8fafc' : '#0f172a');
+        glMap.setPaintProperty(layer.id, 'text-halo-color', darkMode ? '#000000' : '#ffffff');
         glMap.setPaintProperty(layer.id, 'text-halo-width', 2.3);
         glMap.setPaintProperty(layer.id, 'text-halo-blur', 0.15);
       } else {
@@ -217,7 +248,7 @@ export function tuneMapLibreLabelLayers(glMap) {
   }
 }
 
-export function ensureMapLibreTrafficLayer(glMap, trafficTileUrl, visible) {
+export function ensureMapLibreTrafficLayer(glMap, trafficTileUrl, visible, isMobile = false) {
   if (!glMap || !trafficTileUrl) return;
   try {
     const layers = glMap.getStyle()?.layers || [];
@@ -228,8 +259,8 @@ export function ensureMapLibreTrafficLayer(glMap, trafficTileUrl, visible) {
         tiles: [trafficTileUrl],
         tileSize: 512,
         minzoom: 6,
-        // Zoom nativo hasta 17 (512px) para líneas delgadas y nítidas estilo Google Maps
-        maxzoom: 17,
+        // En móvil limitar a maxzoom 15 (overzoom 512px) para reducir 4x-16x descargas 4G y calor GPU; en PC 17
+        maxzoom: isMobile ? 15 : 17,
       });
     }
     if (!glMap.getLayer('tomtom-traffic-flow')) {

@@ -188,6 +188,13 @@ export default function App() {
       return false;
     }
   });
+  const [mapDarkMode, setMapDarkMode] = useState(() => {
+    try {
+      return localStorage.getItem('radarperu_map_dark') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const [gpsActive, setGpsActive] = useState(false);
   const [followGps, setFollowGps] = useState(true);
@@ -1792,6 +1799,30 @@ export default function App() {
     [processGpsReading]
   );
 
+  const nativeGpsActiveRef = useRef(false);
+  const nativeRetryAttemptedRef = useRef(false);
+
+  const stopWebViewGpsWatch = useCallback(() => {
+    if (watchIdRef.current !== null && 'geolocation' in navigator) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+  }, []);
+
+  const promoteToNativeFusedGps = useCallback(() => {
+    if (!window.Capacitor?.isNativePlatform?.()) return;
+    startBackgroundSession({
+      subtitle: 'GPS y alertas de radar activos',
+      onNativeLocation: handleNativeBgLocation,
+    }).then((started) => {
+      if (started) {
+        nativeGpsActiveRef.current = true;
+        // Apagar el watchPosition duplicado del WebView: usar SOLO FusedLocationProvider nativo
+        stopWebViewGpsWatch();
+      }
+    });
+  }, [handleNativeBgLocation, stopWebViewGpsWatch]);
+
   const startGpsWatch = useCallback(() => {
     if (!('geolocation' in navigator)) {
       showToast('Este dispositivo no soporta geolocalización GPS');
@@ -1802,12 +1833,31 @@ export default function App() {
     setGpsActive(true);
     setFollowGps(true);
 
-    if (watchIdRef.current !== null) {
+    if (nativeGpsActiveRef.current || watchIdRef.current !== null) {
       return true;
+    }
+
+    const isNativeApk = Boolean(window.Capacitor?.isNativePlatform?.());
+    if (isNativeApk) {
+      nativeRetryAttemptedRef.current = false;
+      startBackgroundSession({
+        subtitle: 'GPS y alertas de radar activos',
+        onNativeLocation: handleNativeBgLocation,
+      }).then((started) => {
+        if (started) {
+          nativeGpsActiveRef.current = true;
+          stopWebViewGpsWatch();
+        }
+      });
     }
 
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
+        // Si en APK el permiso recién se concedió, pasar de inmediato a FusedLocationProvider y apagar WebView GPS
+        if (isNativeApk && !nativeGpsActiveRef.current && !nativeRetryAttemptedRef.current) {
+          nativeRetryAttemptedRef.current = true;
+          promoteToNativeFusedGps();
+        }
         processGpsReading({
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
@@ -1820,6 +1870,7 @@ export default function App() {
         });
       },
       (err) => {
+        if (nativeGpsActiveRef.current) return;
         setGpsActive(false);
         setTripActive(false);
         showToast(`Error GPS: ${err.message}`);
@@ -1831,7 +1882,7 @@ export default function App() {
       }
     );
     return true;
-  }, [processGpsReading, showToast]);
+  }, [handleNativeBgLocation, processGpsReading, promoteToNativeFusedGps, showToast, stopWebViewGpsWatch]);
 
   // Activar GPS y centrar el mapa automáticamente al abrir el APK o la web
   const autoGpsStartedRef = useRef(false);
@@ -1903,6 +1954,7 @@ export default function App() {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
       }
+      nativeGpsActiveRef.current = false;
       stopBackgroundSession();
       setGpsActive(false);
       setTripActive(false);
@@ -2037,6 +2089,7 @@ export default function App() {
 
   useEffect(() => {
     return () => {
+      nativeGpsActiveRef.current = false;
       stopBackgroundSession();
       if (watchIdRef.current !== null) {
         navigator.geolocation.clearWatch(watchIdRef.current);
@@ -3910,6 +3963,31 @@ export default function App() {
                           Voz rompemuelles y semáforos: {voiceMinorAlerts ? 'ON' : 'OFF'}
                         </span>
                       </button>
+                      <button
+                        type="button"
+                        className={`action-btn ${mapDarkMode ? 'active' : ''}`}
+                        style={{ width: '100%', marginTop: 8, justifyContent: 'center' }}
+                        onClick={() => {
+                          setMapDarkMode((v) => {
+                            const next = !v;
+                            try {
+                              localStorage.setItem('radarperu_map_dark', next ? '1' : '0');
+                            } catch {
+                              // ignorar error de almacenamiento
+                            }
+                            showToast(
+                              next
+                                ? 'Modo Noche AMOLED activado (menos calor y batería)'
+                                : 'Modo Día activado'
+                            );
+                            return next;
+                          });
+                        }}
+                      >
+                        <span>
+                          {mapDarkMode ? '🌙 Mapa Noche (AMOLED): ON' : '☀️ Mapa Día (tocar para AMOLED)'}
+                        </span>
+                      </button>
                       <div className="tomtom-card" style={{ marginTop: 8 }}>
                         <div className="tomtom-title">
                           <ShieldAlert size={15} />
@@ -4838,6 +4916,7 @@ export default function App() {
           onZoomChange={setMapZoom}
           onMapClick={handleMapClick}
           showTrafficLayer={showTrafficLayer && isOnline}
+          darkMode={mapDarkMode}
           showFuelLayer={showFuelLayer}
           showParkingLayer={showParkingLayer}
           showAssistanceLayer={showAssistanceLayer}

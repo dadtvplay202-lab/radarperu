@@ -4446,6 +4446,11 @@ body,
   background: #e8e5d8;
 }
 
+.radar-map.vector-active.map-amoled-dark,
+.radar-map.vector-active.map-amoled-dark.maplibregl-map {
+  background: #000000 !important;
+}
+
 .radar-map.maplibregl-map .maplibregl-ctrl-attrib {
   display: none !important;
 }

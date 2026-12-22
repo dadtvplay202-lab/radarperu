@@ -1,8 +1,8 @@
-const SHELL_CACHE = 'radarperu-shell-v4';
+const SHELL_CACHE = 'radarperu-shell-v5';
 const TILE_CACHE = 'radarperu-tiles-v3';
-const VECTOR_CACHE = 'radarperu-vector-v1';
+const VECTOR_CACHE = 'radarperu-vector-v2';
 const MAX_CACHED_TILES = 2500;
-const MAX_VECTOR_TILES = 2500;
+const MAX_VECTOR_TILES = 4000;
 
 const OFFLINE_TILE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <rect width="256" height="256" fill="#f2efe9"/>
@@ -31,11 +31,11 @@ function normalizedTileRequest(url) {
   return new Request(`https://tile.openstreetmap.org${url.pathname}`);
 }
 
-async function trimTileCache(cache) {
+async function trimTileCache(cache, maxEntries = MAX_CACHED_TILES) {
   try {
     const keys = await cache.keys();
-    if (keys.length > MAX_CACHED_TILES) {
-      const toDelete = keys.slice(0, keys.length - MAX_CACHED_TILES);
+    if (keys.length > maxEntries) {
+      const toDelete = keys.slice(0, keys.length - maxEntries);
       await Promise.all(toDelete.map((k) => cache.delete(k)));
     }
   } catch {
@@ -104,26 +104,34 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 1.5. Mapa vectorial OpenFreeMap (estilos, fuentes, sprites y teselas .pbf para zonas sin señal como Pasamayo)
+  // 1.5. Mapa vectorial OpenFreeMap: caché agresiva Cache-First (y Stale-While-Revalidate para metadatos)
+  // Reduce drásticamente el uso del módem 4G/5G y el calentamiento en viajes repetidos.
   if (isOpenFreeMapUrl(url)) {
     const isMeta = url.pathname === '/styles/liberty' || url.pathname === '/planet';
     event.respondWith(
       (async () => {
         const cache = await caches.open(VECTOR_CACHE);
         const cached = await cache.match(request);
-        if (cached && !isMeta) {
+        if (cached) {
+          if (isMeta) {
+            // Devolver al instante desde disco y refrescar en segundo plano sin bloquear
+            fetch(request)
+              .then((resp) => {
+                if (resp && resp.ok) cache.put(request, resp.clone());
+              })
+              .catch(() => {});
+          }
           return cached;
         }
         try {
           const networkResp = await fetch(request);
           if (networkResp && networkResp.ok) {
-            cache.put(request, networkResp.clone()).then(() => trimTileCache(cache));
+            cache.put(request, networkResp.clone()).then(() => trimTileCache(cache, MAX_VECTOR_TILES));
             return networkResp;
           }
         } catch {
-          // Sin señal: devolver siempre la versión guardada en caché
+          // Sin señal: devolver vacío limpio
         }
-        if (cached) return cached;
         return new Response('', { status: 204 });
       })()
     );

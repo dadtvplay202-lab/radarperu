@@ -83,11 +83,22 @@ function extractHouseNumber(query) {
   return m ? m[1] : null;
 }
 
+function normalizePeruvianSpelling(text) {
+  return String(text || '')
+    .replace(/\bcuzco\b/gi, 'Cusco')
+    .replace(/\bnasca\b/gi, 'Nazca')
+    .replace(/\bisaguirre\b/gi, 'Izaguirre')
+    .replace(/\bbenavidez\b/gi, 'Benavides')
+    .replace(/\bpisarro\b/gi, 'Pizarro');
+}
+
 function cleanStreetToken(raw) {
-  const trimmed = String(raw || '')
-    .trim()
-    .replace(/["'\\]/g, '')
-    .trim();
+  const trimmed = normalizePeruvianSpelling(
+    String(raw || '')
+      .trim()
+      .replace(/["'\\]/g, '')
+      .trim()
+  );
   const stripped = trimmed
     .replace(/^(av\.?|avenida|jr\.?|jiron|jirón|calle|ca\.?|pasaje|psje\.?|prol\.?|prolongacion|prolongación)\s+/i, '')
     .trim();
