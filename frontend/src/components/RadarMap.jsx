@@ -1100,7 +1100,7 @@ function RadarMap({
             order="front"
             orderKey={`outline-${selectedRouteIdx}-${routeAlternatives.length}`}
             positions={route.polyline}
-            pathOptions={{ color: '#1e3a8a', weight: 8.5, opacity: 0.88, lineCap: 'round', lineJoin: 'round' }}
+            pathOptions={{ color: '#1e3a8a', weight: 7.5, opacity: 0.88, lineCap: 'round', lineJoin: 'round' }}
           />
           <OrderedPolyline
             order="front"
@@ -1108,7 +1108,7 @@ function RadarMap({
             positions={route.polyline}
             pathOptions={{
               color: route.travelMode === 'walking' ? '#0ea5e9' : '#3b82f6',
-              weight: 5.5,
+              weight: 4.8,
               opacity: 0.96,
               lineCap: 'round',
               lineJoin: 'round',
@@ -1147,7 +1147,7 @@ function RadarMap({
                 order="front"
                 orderKey={`sec-${selectedRouteIdx}-${routeAlternatives.length}-${idx}`}
                 positions={segPoints}
-                pathOptions={{ color: segColor, weight: 7.5, opacity: 1 }}
+                pathOptions={{ color: segColor, weight: 5.2, opacity: 1, lineCap: 'round', lineJoin: 'round' }}
               >
                 <Popup>
                   <div className="radar-popup">

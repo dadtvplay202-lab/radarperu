@@ -1018,7 +1018,8 @@ export default function PlacesMapLayers({
   const fetchedAssistanceTilesRef = useRef(new Set());
 
   useEffect(() => {
-    if (!showFuel || zoom < 13 || !bounds) return;
+    // Grifos solo se cargan y muestran cuando el zoom está muy cerca (>= 16)
+    if (!showFuel || zoom < 16 || !bounds) return;
     const south = bounds.getSouth();
     const west = bounds.getWest();
     const north = bounds.getNorth();
@@ -1147,10 +1148,12 @@ export default function PlacesMapLayers({
     });
   };
 
-  const visibleFuel = useMemo(
-    () => (showFuel ? filterVisible(mergedFuelStations) : []),
-    [showFuel, mergedFuelStations, zoom, bounds, userPosition]
-  );
+  // Grifos solo visibles con zoom muy cercano (>= 16), salvo en modo reubicación
+  const visibleFuel = useMemo(() => {
+    if (!showFuel) return [];
+    if (!repositionMode && zoom < 16) return [];
+    return filterVisible(mergedFuelStations);
+  }, [showFuel, repositionMode, mergedFuelStations, zoom, bounds, userPosition]);
   const visibleParking = useMemo(
     () => (showParking ? filterVisible(mergedParkingLots) : []),
     [showParking, mergedParkingLots, zoom, bounds, userPosition]

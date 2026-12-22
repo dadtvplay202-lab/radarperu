@@ -180,6 +180,13 @@ export default function App() {
   const [showWorksLayer, setShowWorksLayer] = useState(true);
   const [showTrafficLayer, setShowTrafficLayer] = useState(true);
   const [voiceAlerts, setVoiceAlerts] = useState(true);
+  const [voiceMinorAlerts, setVoiceMinorAlerts] = useState(() => {
+    try {
+      return localStorage.getItem('radarperu_voice_minor_alerts') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const [gpsActive, setGpsActive] = useState(false);
   const [followGps, setFollowGps] = useState(true);
@@ -1115,11 +1122,15 @@ export default function App() {
 
   // Mostrar cámaras/peajes progresivamente al ampliar el mapa o cuando la ruta pasa por ahí
   // El filtro visual (filterType) y la capa de rompemuelles solo afectan los pines visibles, NO el conteo de la ruta.
+  // Rompemuelles (speed_bump) y semáforos (traffic_light) solo se muestran con zoom muy cercano (>= 16).
   const visibleRadars = useMemo(() => {
     if (!radars.length) return [];
+    const CLOSE_ZOOM_MIN = 16;
+    const isCloseZoomOnly = (type) => type === 'speed_bump' || type === 'traffic_light';
     const baseRadars = radars.filter((radar) => {
       if (radar.type === 'speed_bump' && !showSpeedBumps) return false;
       if (filterType !== 'all' && radar.type !== filterType) return false;
+      if (!repositionMode && isCloseZoomOnly(radar.type) && mapZoom < CLOSE_ZOOM_MIN) return false;
       return true;
     });
     if (!baseRadars.length) return [];
@@ -1127,25 +1138,13 @@ export default function App() {
 
     // 1. Con ruta activa: siempre mostrar los que están sobre/cerca de la ruta (<= 300 m)
     //    y si el usuario amplía a nivel de calle (zoom >= 14), mostrar también los cercanos en vista.
-    //    Los semáforos normales (traffic_light) solo aparecen al acercarse a la ruta (zoom >= 15 o <= 600 m del GPS sobre la ruta).
+    //    Rompemuelles y semáforos ya fueron filtrados arriba para mostrarse solo con zoom >= 16.
     if (route?.polyline?.length) {
       const sampleStep = Math.max(1, Math.floor(route.polyline.length / 100));
       return baseRadars.filter((radar) => {
         const lat = Number(radar.latitude);
         const lng = Number(radar.longitude);
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
-
-        if (radar.type === 'traffic_light' && filterType !== 'traffic_light') {
-          if (mapZoom < 15) {
-            if (tripActive && gpsActive && userPosition) {
-              const nearRoute = distanceToPolylineMeters({ lat, lng }, route.polyline) <= 50;
-              return nearRoute && haversineMeters(userPosition.lat, userPosition.lng, lat, lng) <= 600;
-            }
-            return false;
-          }
-          const nearRoute = distanceToPolylineMeters({ lat, lng }, route.polyline) <= 50;
-          return nearRoute || mapZoom >= 16;
-        }
 
         if (mapZoom >= 14) return true;
         for (let i = 0; i < route.polyline.length; i += sampleStep) {
@@ -1157,27 +1156,21 @@ export default function App() {
     }
 
     // 2. Sin ruta: ocultar todos los iconos al alejar el mapa (< 12) para mantenerlo limpio;
-    //    semáforos normales solo aparecen al acercar bastante (zoom >= 15).
+    //    rompemuelles y semáforos solo aparecen con zoom muy cercano (>= 16).
     if (mapZoom < 12) return [];
 
     if (gpsActive && userPosition) {
       return baseRadars.filter((radar) => {
         const lat = Number(radar.latitude);
         const lng = Number(radar.longitude);
-        if (radar.type === 'traffic_light' && filterType !== 'traffic_light') {
-          return mapZoom >= 15;
-        }
         const dist = haversineMeters(userPosition.lat, userPosition.lng, lat, lng);
         return mapZoom >= 13 || dist <= 2500;
       });
     }
 
-    // 3. Explorando el mapa sin ruta ni GPS: aparecen al ampliar (zoom >= 12; semáforos desde zoom >= 15)
-    return baseRadars.filter(
-      (radar) =>
-        radar.type !== 'traffic_light' || filterType === 'traffic_light' || mapZoom >= 15
-    );
-  }, [radars, filterType, showSpeedBumps, repositionMode, route, tripActive, gpsActive, userPosition, mapZoom]);
+    // 3. Explorando el mapa sin ruta ni GPS: aparecen al ampliar (zoom >= 12; rompemuelles y semáforos >= 16)
+    return baseRadars;
+  }, [radars, filterType, showSpeedBumps, repositionMode, route, gpsActive, userPosition, mapZoom]);
 
   // Mostrar reportes comunitarios con la misma regla de zoom que peajes/cámaras (desaparecen al alejar < 12)
   const visibleTrafficIncidents = useMemo(() => {
@@ -1407,7 +1400,9 @@ export default function App() {
     if (navigator.vibrate) {
       navigator.vibrate([180, 90, 180]);
     }
-    if (voiceAlerts) {
+    const isMinorVoiceType =
+      upcomingRadar.type === 'speed_bump' || upcomingRadar.type === 'traffic_light';
+    if (voiceAlerts && (!isMinorVoiceType || voiceMinorAlerts)) {
       const typePrefix =
         upcomingRadar.type === 'red_light_camera'
           ? 'Cámara de semáforo'
@@ -1433,7 +1428,7 @@ export default function App() {
         'radarperu-radar'
       );
     }
-  }, [upcomingRadar, nearestRadar, voiceAlerts]);
+  }, [upcomingRadar, nearestRadar, voiceAlerts, voiceMinorAlerts]);
 
   useEffect(() => {
     return () => {
@@ -3836,6 +3831,32 @@ export default function App() {
                           <span>Voz {voiceAlerts ? 'ON' : 'OFF'}</span>
                         </button>
                       </div>
+                      <button
+                        type="button"
+                        className={`action-btn ${voiceMinorAlerts ? 'active' : ''}`}
+                        style={{ width: '100%', marginTop: 8, justifyContent: 'center' }}
+                        onClick={() => {
+                          setVoiceMinorAlerts((v) => {
+                            const next = !v;
+                            try {
+                              localStorage.setItem('radarperu_voice_minor_alerts', next ? '1' : '0');
+                            } catch {
+                              // ignorar error de almacenamiento
+                            }
+                            showToast(
+                              next
+                                ? 'Voz activada para rompemuelles y semáforos'
+                                : 'Rompemuelles y semáforos: solo aviso en pantalla'
+                            );
+                            return next;
+                          });
+                        }}
+                      >
+                        {voiceMinorAlerts ? <Volume2 size={16} /> : <VolumeX size={16} />}
+                        <span>
+                          Voz rompemuelles y semáforos: {voiceMinorAlerts ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
                       <div className="tomtom-card" style={{ marginTop: 8 }}>
                         <div className="tomtom-title">
                           <ShieldAlert size={15} />
