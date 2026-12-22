@@ -350,6 +350,224 @@ final class RoadKnowledgeController
         }
     }
 
+    /**
+     * Búsqueda rápida de calles, avenidas y cruces directamente desde MySQL (Radar Perú).
+     * Evita consultar servidores externos cuando la calle ya está en tu base de datos.
+     */
+    public function search(): void
+    {
+        $q = trim((string) ($_GET['q'] ?? ''));
+        $streetA = trim((string) ($_GET['streetA'] ?? ''));
+        $streetB = trim((string) ($_GET['streetB'] ?? ''));
+        $lat = isset($_GET['lat']) && is_numeric($_GET['lat']) ? (float) $_GET['lat'] : -12.046374;
+        $lng = isset($_GET['lng']) && is_numeric($_GET['lng']) ? (float) $_GET['lng'] : -77.042793;
+
+        // Modo cruce local: JOIN espacial directo en MySQL (funciona desde cualquier ciudad del Perú, sin importar el GPS)
+        if ($streetA !== '' && $streetB !== '') {
+            $best = $this->findIntersectionInDb($streetA, $streetB, $lat, $lng);
+            if ($best !== null) {
+                Http::json([
+                    'ok' => true,
+                    'source' => 'radar_peru',
+                    'data' => [[
+                        'id' => 'rp-cross-' . md5($best['nameA'] . '|' . $best['nameB']),
+                        'label' => 'Cruce: ' . $best['nameA'] . ' con ' . $best['nameB'],
+                        'lat' => round($best['lat'], 6),
+                        'lng' => round($best['lng'], 6),
+                        'source' => 'radar_peru',
+                        'note' => 'Servidor Radar Perú',
+                    ]],
+                ]);
+            }
+            Http::json(['ok' => true, 'source' => 'radar_peru', 'data' => []]);
+        }
+
+        if (mb_strlen($q) < 3) {
+            Http::json(['ok' => true, 'source' => 'radar_peru', 'data' => []]);
+        }
+
+        $rows = $this->queryStreetsByTokens($q, $lat, $lng, 80);
+        if ($rows === []) {
+            Http::json(['ok' => true, 'source' => 'radar_peru', 'data' => []]);
+        }
+
+        // Agrupar por nombre de calle quedándonos con el tramo más cercano al usuario
+        $byName = [];
+        foreach ($rows as $row) {
+            $name = trim((string) $row['street_name']);
+            $key = mb_strtolower($name);
+            $dist = $this->haversineMeters($lat, $lng, (float) $row['latitude'], (float) $row['longitude']);
+            if (!isset($byName[$key]) || $dist < $byName[$key]['dist']) {
+                $byName[$key] = [
+                    'id' => 'rp-st-' . (int) $row['id'],
+                    'label' => $name,
+                    'lat' => (float) $row['latitude'],
+                    'lng' => (float) $row['longitude'],
+                    'max_speed_kmh' => $row['max_speed_kmh'] !== null ? (int) $row['max_speed_kmh'] : null,
+                    'source' => 'radar_peru',
+                    'note' => $row['max_speed_kmh']
+                        ? 'Servidor Radar Perú · Máx ' . (int) $row['max_speed_kmh'] . ' km/h'
+                        : 'Servidor Radar Perú',
+                    'dist' => $dist,
+                ];
+            }
+        }
+
+        usort($byName, static fn(array $a, array $b): int => $a['dist'] <=> $b['dist']);
+        $out = array_slice(array_map(static function (array $item): array {
+            unset($item['dist']);
+            return $item;
+        }, array_values($byName)), 0, 6);
+
+        Http::json([
+            'ok' => true,
+            'source' => 'radar_peru',
+            'data' => $out,
+        ]);
+    }
+
+    private function extractSearchTokens(string $raw): array
+    {
+        $clean = mb_strtolower($raw);
+        $clean = strtr($clean, [
+            'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u',
+        ]);
+        $parts = preg_split('/[^a-z0-9ñ]+/u', $clean) ?: [];
+        $stop = [
+            'av' => true, 'avenida' => true, 'avda' => true, 'jr' => true, 'jiron' => true,
+            'calle' => true, 'ca' => true, 'psje' => true, 'pasaje' => true, 'prol' => true,
+            'prolongacion' => true, 'de' => true, 'del' => true, 'la' => true, 'las' => true,
+            'los' => true, 'el' => true, 'lima' => true, 'peru' => true, 'callao' => true,
+            'cruce' => true, 'esquina' => true, 'interseccion' => true,
+        ];
+        $tokens = [];
+        foreach ($parts as $p) {
+            if ($p === '' || isset($stop[$p]) || mb_strlen($p) < 3) {
+                continue;
+            }
+            $tokens[] = $p;
+        }
+        if ($tokens === []) {
+            $trimmed = trim($raw);
+            if (mb_strlen($trimmed) < 3) {
+                return [];
+            }
+            $tokens = [$trimmed];
+        }
+        return array_slice(array_values(array_unique($tokens)), 0, 4);
+    }
+
+    private function buildStreetTokenConditions(string $alias, array $tokens, string $prefix, array &$params): array
+    {
+        $conds = [];
+        foreach ($tokens as $i => $tok) {
+            $key = ':' . $prefix . $i;
+            if ($tok === 'panamericana') {
+                $conds[] = "({$alias}.street_name LIKE {$key} OR {$alias}.street_name LIKE :{$prefix}m{$i})";
+                $params[$key] = '%panamericana%';
+                $params[':' . $prefix . 'm' . $i] = '%alfredo mendiola%';
+            } else {
+                $conds[] = "{$alias}.street_name LIKE {$key}";
+                $params[$key] = '%' . $tok . '%';
+            }
+        }
+        return $conds;
+    }
+
+    /**
+     * Busca el cruce exacto entre dos calles mediante un JOIN espacial en MySQL,
+     * sin depender de qué tan lejos esté el GPS del usuario.
+     */
+    private function findIntersectionInDb(string $streetA, string $streetB, float $lat, float $lng): ?array
+    {
+        $tokensA = $this->extractSearchTokens($streetA);
+        $tokensB = $this->extractSearchTokens($streetB);
+        if ($tokensA === [] || $tokensB === []) {
+            return null;
+        }
+
+        $params = [];
+        $condsA = $this->buildStreetTokenConditions('a', $tokensA, 'a', $params);
+        $condsB = $this->buildStreetTokenConditions('b', $tokensB, 'b', $params);
+
+        $sql = 'SELECT a.latitude AS alat, a.longitude AS alng, a.street_name AS aname,
+                       b.latitude AS blat, b.longitude AS blng, b.street_name AS bname
+                FROM learned_streets a
+                INNER JOIN learned_streets b
+                  ON b.cell_lat BETWEEN a.cell_lat - 0.004 AND a.cell_lat + 0.004
+                 AND b.cell_lng BETWEEN a.cell_lng - 0.004 AND a.cell_lng + 0.004
+                WHERE ' . implode(' AND ', $condsA) . '
+                  AND ' . implode(' AND ', $condsB) . '
+                  AND a.street_name <> b.street_name
+                ORDER BY (a.street_name LIKE "Ciclov%" OR b.street_name LIKE "Ciclov%") ASC,
+                         ((a.latitude - b.latitude) * (a.latitude - b.latitude) + (a.longitude - b.longitude) * (a.longitude - b.longitude)) ASC
+                LIMIT 25';
+
+        try {
+            $stmt = $this->db->prepare($sql);
+            $stmt->execute($params);
+            $rows = $stmt->fetchAll() ?: [];
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        $best = null;
+        foreach ($rows as $row) {
+            $dist = $this->haversineMeters(
+                (float) $row['alat'],
+                (float) $row['alng'],
+                (float) $row['blat'],
+                (float) $row['blng']
+            );
+            if ($dist > 400) {
+                continue;
+            }
+            $isCiclovia = str_starts_with(mb_strtolower((string) $row['aname']), 'ciclov')
+                || str_starts_with(mb_strtolower((string) $row['bname']), 'ciclov');
+            $midLat = ((float) $row['alat'] + (float) $row['blat']) / 2.0;
+            $midLng = ((float) $row['alng'] + (float) $row['blng']) / 2.0;
+            $userDist = $this->haversineMeters($lat, $lng, $midLat, $midLng);
+            // Priorizar calles vehiculares sobre ciclovías y luego el punto donde realmente se cruzan
+            $score = ($isCiclovia ? 1000.0 : 0.0) + $dist + min($userDist / 5000.0, 40.0);
+            if ($best === null || $score < $best['score']) {
+                $best = [
+                    'score' => $score,
+                    'dist' => $dist,
+                    'lat' => $midLat,
+                    'lng' => $midLng,
+                    'nameA' => (string) $row['aname'],
+                    'nameB' => (string) $row['bname'],
+                ];
+            }
+        }
+
+        return $best;
+    }
+
+    private function queryStreetsByTokens(string $raw, float $lat, float $lng, int $limit = 60): array
+    {
+        $tokens = $this->extractSearchTokens($raw);
+        if ($tokens === []) {
+            return [];
+        }
+
+        $params = [':lat1' => $lat, ':lat2' => $lat, ':lng1' => $lng, ':lng2' => $lng];
+        $where = $this->buildStreetTokenConditions('learned_streets', $tokens, 't', $params);
+
+        try {
+            $sql = 'SELECT id, latitude, longitude, street_name, highway_type, max_speed_kmh
+                    FROM learned_streets
+                    WHERE ' . implode(' AND ', $where) . '
+                    ORDER BY ((latitude - :lat1) * (latitude - :lat2) + (longitude - :lng1) * (longitude - :lng2)) ASC
+                    LIMIT ' . max(1, min(120, $limit));
+            $stmt = $this->db->prepare($sql);
+            $stmt->execute($params);
+            return $stmt->fetchAll() ?: [];
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
     private function recordContributor(int $streetId, string $deviceId): void
     {
         try {

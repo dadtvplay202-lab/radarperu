@@ -497,6 +497,30 @@ async function searchIntersectionByStreetPair(streetA, streetB, city, bias) {
 /* Proveedores de direcciones y comercios                              */
 /* ------------------------------------------------------------------ */
 
+async function searchLocalRadarPeru(query, bias, { streetA = '', streetB = '' } = {}) {
+  try {
+    const params = new URLSearchParams({
+      lat: String(bias?.lat ?? LIMA.lat),
+      lng: String(bias?.lng ?? LIMA.lng),
+    });
+    if (streetA && streetB) {
+      params.set('streetA', streetA);
+      params.set('streetB', streetB);
+    } else {
+      params.set('q', query);
+    }
+    const res = await fetchWithTimeout(`${API_BASE}/roads/search?${params.toString()}`, {}, 1800);
+    if (!res.ok) return [];
+    const json = await res.json();
+    return (json?.ok && Array.isArray(json.data) ? json.data : []).map((p) => ({
+      ...p,
+      source: 'radar_peru',
+    }));
+  } catch {
+    return [];
+  }
+}
+
 async function searchTomTom(query, bias) {
   const apiBase = API_BASE;
   const params = new URLSearchParams({
@@ -616,7 +640,7 @@ function collectResults(promises, { graceMs = 650, maxMs = 5000 } = {}) {
 /* Ranking                                                             */
 /* ------------------------------------------------------------------ */
 
-const SOURCE_BONUS = { cross: 1, tomtom: 0.25, photon: 0.05, nominatim: 0, osm: 0 };
+const SOURCE_BONUS = { cross: 1, radar_peru: 0.45, tomtom: 0.25, photon: 0.05, nominatim: 0, osm: 0 };
 
 function rankResults(items, query, bias, { minFraction = 0.5, limit = 6 } = {}) {
   const tokens = significantTokens(query);
@@ -687,10 +711,16 @@ export async function searchPlacesPeru(query, bias = null) {
 
   const expanded = expandPeruvianSettlement(expandAbbreviations(trimmed));
 
-  // 1. Cruce de avenidas para todo el Perú (en paralelo: Overpass + Photon/TomTom/Nominatim + emparejamiento geométrico)
+  // 1. Cruce de avenidas para todo el Perú (prioridad 1: servidor propio Radar Perú; respaldo: Overpass + Photon/TomTom/Nominatim)
   const intersection = parseIntersectionQuery(trimmed);
   if (intersection) {
     const { streetA, streetB, city } = intersection;
+    if (!city) {
+      const localCross = await searchLocalRadarPeru('', bias, { streetA, streetB });
+      if (localCross.length) {
+        return remember(rankResults(localCross, trimmed, bias, { limit: 3 }));
+      }
+    }
     const joinedSpace = city ? `${streetA} ${streetB} ${city}` : `${streetA} ${streetB}`;
     const joinedAmp = city ? `${streetA} & ${streetB}, ${city}` : `${streetA} & ${streetB}`;
     const searchBias = city ? null : bias;
@@ -855,13 +885,23 @@ export async function searchPlacesPeru(query, bias = null) {
     }
   }
 
-  // 2. Dirección, comercio o lugar: proveedores en paralelo
+  // 2. Dirección, comercio o lugar: primero consultar servidor propio Radar Perú (ultra rápido, cero calor/batería)
+  const hasHouseNum = Boolean(extractHouseNumber(trimmed));
+  const localHits = await searchLocalRadarPeru(expanded, bias);
+  if (localHits.length && !hasHouseNum) {
+    const localRanked = rankResults(localHits, trimmed, bias, { minFraction: 0.85, limit: 6 });
+    if (localRanked.length >= 2 || (localRanked.length === 1 && trimmed.split(/\s+/).length >= 2)) {
+      return remember(localRanked);
+    }
+  }
+
+  // Respaldo / complemento externo en paralelo (si no hubo coincidencia completa local o lleva número exacto)
   const found = await collectResults([
     searchTomTom(expanded, bias),
     searchPhoton(expanded, bias),
     searchNominatim(expanded, bias),
   ]);
-  const ranked = rankResults(found, trimmed, bias);
+  const ranked = rankResults([...localHits, ...found], trimmed, bias);
   if (ranked.length) return remember(ranked);
 
   // 3. Si traía número de puerta que no existe en el mapa, ubicar al menos la calle

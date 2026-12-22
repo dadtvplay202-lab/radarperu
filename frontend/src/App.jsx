@@ -316,6 +316,16 @@ export default function App() {
     if (urls.size > 0) {
       sw.postMessage({ type: 'PREFETCH_TILES', urls: Array.from(urls) });
     }
+
+    // Precargar también el mapa vectorial (OpenFreeMap .pbf) a lo largo de toda la ruta (ej. Variante de Pasamayo sin señal)
+    if (route?.polyline?.length >= 2) {
+      sw.postMessage({ type: 'PREFETCH_VECTOR_ROUTE', points: route.polyline });
+    } else if (userPosition?.lat != null && userPosition?.lng != null) {
+      sw.postMessage({
+        type: 'PREFETCH_VECTOR_ROUTE',
+        points: [[userPosition.lat, userPosition.lng]],
+      });
+    }
   }, [isOnline, route, userPosition]);
   const [routeAlternatives, setRouteAlternatives] = useState([]);
   const [selectedRouteIdx, setSelectedRouteIdx] = useState(0);

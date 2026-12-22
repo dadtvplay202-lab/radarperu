@@ -174,6 +174,8 @@ if ($uriPath === '/api/radars' && $method === 'GET') {
     $adminController->learnedRoads();
 } elseif ($uriPath === '/api/roads/lookup' && $method === 'GET') {
     $roadKnowledgeController->lookup();
+} elseif ($uriPath === '/api/roads/search' && $method === 'GET') {
+    $roadKnowledgeController->search();
 } elseif ($uriPath === '/api/roads/ingest' && $method === 'POST') {
     $roadKnowledgeController->ingest();
 } elseif ($uriPath === '/api/roads/stats' && $method === 'GET') {
