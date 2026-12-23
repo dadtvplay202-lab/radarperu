@@ -23,7 +23,10 @@ import {
   createCircleGeoJson,
   ensureMapLibreTrafficLayer,
   ensureMapLibreWorkerUrl,
+  getCachedVectorStyle,
+  readLastGpsCoords,
   tuneMapLibreLabelLayers,
+  warmVectorStyleCache,
 } from './MapLibreCore';
 import PlacesMapLayers from './PlacesMapLayers';
 
@@ -464,7 +467,15 @@ function RadarMarkers({
 
           {radar.photo_url && (
             <a href={radar.photo_url} target="_blank" rel="noreferrer" className="popup-photo-link">
-              <img src={radar.photo_url} alt={radar.title} className="popup-photo" />
+              <img
+                src={radar.photo_url}
+                alt={radar.title}
+                className="popup-photo"
+                onError={(e) => {
+                  const link = e.currentTarget.closest('.popup-photo-link');
+                  if (link) link.style.display = 'none';
+                }}
+              />
             </a>
           )}
 
@@ -840,11 +851,19 @@ function RadarMap({
       typeof window !== 'undefined' &&
       (window.Capacitor?.isNativePlatform?.() || window.innerWidth <= 820);
 
+    // Abrir directo en la última posición GPS guardada (evita descargar Lima primero y saltar a pantalla vacía)
+    const savedGps = readLastGpsCoords();
+    const initLat = savedGps ? savedGps.lat : center.lat;
+    const initLng = savedGps ? savedGps.lng : center.lng;
+    const initZoom = savedGps ? 15 : 12;
+    const cachedStyle = getCachedVectorStyle();
+    warmVectorStyleCache();
+
     const glMap = new MapLibreMap({
       container,
-      style: VECTOR_STYLE_URL,
-      center: [center.lng, center.lat],
-      zoom: 12, // Equivalente a zoom 13 de Leaflet
+      style: cachedStyle || VECTOR_STYLE_URL,
+      center: [initLng, initLat],
+      zoom: initZoom,
       minZoom: 4,
       maxZoom: 18, // Equivalente a zoom 19 de Leaflet
       bearing: -(bearing || 0),

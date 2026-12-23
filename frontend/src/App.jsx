@@ -180,6 +180,7 @@ export default function App() {
 
   const [filterType, setFilterType] = useState('all');
   const [showSpeedBumps, setShowSpeedBumps] = useState(false);
+  const [showTrafficLights, setShowTrafficLights] = useState(true);
   const [showFloodedLayer, setShowFloodedLayer] = useState(false);
   const [showWorksLayer, setShowWorksLayer] = useState(false);
   const [showTrafficLayer, setShowTrafficLayer] = useState(false);
@@ -215,6 +216,8 @@ export default function App() {
   }, []);
   const mapDarkMode = mapThemeMode === 'dark' || (mapThemeMode === 'auto' && isNightNow);
   const [quickReportOpen, setQuickReportOpen] = useState(false);
+  const [quickLayersOpen, setQuickLayersOpen] = useState(false);
+  const [quickLayersTick, setQuickLayersTick] = useState(0);
   const [updateBanner, setUpdateBanner] = useState(null);
 
   // Comprobar una sola vez al abrir la APK si hay una versión más nueva disponible en el servidor
@@ -457,6 +460,16 @@ export default function App() {
   });
   const [permBusyKey, setPermBusyKey] = useState('');
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  useEffect(() => {
+    if (!quickReportOpen || isRecordingVoice) return undefined;
+    const timer = setTimeout(() => setQuickReportOpen(false), 10000);
+    return () => clearTimeout(timer);
+  }, [quickReportOpen, isRecordingVoice]);
+  useEffect(() => {
+    if (!quickLayersOpen) return undefined;
+    const timer = setTimeout(() => setQuickLayersOpen(false), 10000);
+    return () => clearTimeout(timer);
+  }, [quickLayersOpen, quickLayersTick]);
   const [isVoiceSearching, setIsVoiceSearching] = useState(false);
   const voiceSearchRecRef = useRef(null);
   const [voiceTranscriptLive, setVoiceTranscriptLive] = useState('');
@@ -1189,6 +1202,7 @@ export default function App() {
     const isCloseZoomOnly = (type) => type === 'speed_bump' || type === 'traffic_light';
     const baseRadars = radars.filter((radar) => {
       if (radar.type === 'speed_bump' && !showSpeedBumps) return false;
+      if (radar.type === 'traffic_light' && !showTrafficLights) return false;
       if (filterType !== 'all' && radar.type !== filterType) return false;
       if (!repositionMode && isCloseZoomOnly(radar.type) && mapZoom < CLOSE_ZOOM_MIN) return false;
       return true;
@@ -1230,7 +1244,7 @@ export default function App() {
 
     // 3. Explorando el mapa sin ruta ni GPS: aparecen al ampliar (zoom >= 12; rompemuelles y semáforos >= 16)
     return baseRadars;
-  }, [radars, filterType, showSpeedBumps, repositionMode, route, gpsActive, userPosition, mapZoom]);
+  }, [radars, filterType, showSpeedBumps, showTrafficLights, repositionMode, route, gpsActive, userPosition, mapZoom]);
 
   // Mostrar reportes comunitarios con la misma regla de zoom que peajes/cámaras (desaparecen al alejar < 12)
   const visibleTrafficIncidents = useMemo(() => {
@@ -3396,17 +3410,17 @@ export default function App() {
         description: 'Reporte rápido en conducción',
       });
       if (voiceAlerts) speakSpanish('Control policial reportado.', { interrupt: true });
-    } else if (kind === 'speed_bump') {
+    } else if (kind === 'mobile_radar') {
       await handleCreateRadar({
-        type: 'speed_bump',
-        title: roadName ? `Rompemuelles / bache en ${roadName}` : 'Rompemuelles o bache',
+        type: 'mobile_radar',
+        title: roadName ? `Radar móvil en ${roadName}` : 'Radar móvil en la vía',
         road_name: roadName,
         department: 'Lima',
         latitude: lat,
         longitude: lng,
         description: 'Reporte rápido en conducción',
       });
-      if (voiceAlerts) speakSpanish('Rompemuelles reportado.', { interrupt: true });
+      if (voiceAlerts) speakSpanish('Radar móvil reportado.', { interrupt: true });
     } else if (kind === 'accident') {
       await handleCreateTraffic({
         category: 'accident',
@@ -5225,7 +5239,57 @@ export default function App() {
           </button>
         </div>
 
-        {/* Panel de reporte rápido 1 toque en Modo Conducción */}
+        {/* Panel de capas rápidas en Modo Conducción (autocierre 10 s) */}
+        {drivingMode && quickLayersOpen && (
+          <div className="driving-quick-report-bar" role="dialog" aria-label="Capas rápidas en conducción">
+            <button
+              type="button"
+              className={`driving-qr-btn ${showTrafficLayer ? 'active' : ''}`}
+              onClick={() => {
+                setShowTrafficLayer((v) => !v);
+                setQuickLayersTick((t) => t + 1);
+              }}
+            >
+              <span>🚗</span>
+              <span>Tráfico</span>
+            </button>
+            <button
+              type="button"
+              className={`driving-qr-btn ${showTrafficLights ? 'active' : ''}`}
+              onClick={() => {
+                setShowTrafficLights((v) => !v);
+                setQuickLayersTick((t) => t + 1);
+              }}
+            >
+              <span>🚦</span>
+              <span>Semáforos</span>
+            </button>
+            <button
+              type="button"
+              className={`driving-qr-btn ${showSpeedBumps ? 'active' : ''}`}
+              onClick={() => {
+                setShowSpeedBumps((v) => !v);
+                setQuickLayersTick((t) => t + 1);
+              }}
+            >
+              <span>〰️</span>
+              <span>Rompemuelles</span>
+            </button>
+            <button
+              type="button"
+              className={`driving-qr-btn ${showFuelLayer ? 'active' : ''}`}
+              onClick={() => {
+                setShowFuelLayer((v) => !v);
+                setQuickLayersTick((t) => t + 1);
+              }}
+            >
+              <span>⛽</span>
+              <span>Grifos</span>
+            </button>
+          </div>
+        )}
+
+        {/* Panel de reporte rápido 1 toque en Modo Conducción (incluye micrófono de voz) */}
         {drivingMode && quickReportOpen && (
           <div className="driving-quick-report-bar" role="dialog" aria-label="Reporte rápido en ruta">
             <button type="button" className="driving-qr-btn" onClick={() => handleQuickDriveReport('police')}>
@@ -5240,26 +5304,20 @@ export default function App() {
               <span>⛔</span>
               <span>Vía cerrada</span>
             </button>
-            <button type="button" className="driving-qr-btn" onClick={() => handleQuickDriveReport('speed_bump')}>
-              <span>〰️</span>
-              <span>Bache</span>
+            <button type="button" className="driving-qr-btn" onClick={() => handleQuickDriveReport('mobile_radar')}>
+              <span>📡</span>
+              <span>Radar móvil</span>
             </button>
             <button
               type="button"
-              className="driving-qr-btn"
+              className={`driving-qr-btn ${isRecordingVoice ? 'recording' : ''}`}
               onClick={() => {
-                setQuickReportOpen(false);
-                const pos = getGpsPosition() || userPosition;
-                if (pos) {
-                  setReportCoords({ lat: pos.lat, lng: pos.lng });
-                } else {
-                  setMapPickTarget('report');
-                  showToast('Toca el mapa para reportar');
-                }
+                toggleVoiceRecording();
+                if (isRecordingVoice) setQuickReportOpen(false);
               }}
             >
-              <span>📝</span>
-              <span>Más…</span>
+              <span>{isRecordingVoice ? '⏹️' : '🎤'}</span>
+              <span>{isRecordingVoice ? 'Enviar' : 'Voz'}</span>
             </button>
           </div>
         )}
@@ -5279,22 +5337,28 @@ export default function App() {
 
             <button
               type="button"
-              className={`driving-btn ${isRecordingVoice ? 'exit' : 'primary'}`}
-              onClick={toggleVoiceRecording}
-              aria-label={isRecordingVoice ? 'Enviar audio' : 'Grabar reporte de voz'}
-              title={isRecordingVoice ? 'Enviar audio' : 'Grabar voz'}
+              className={`driving-btn ${quickLayersOpen ? 'active' : 'primary'}`}
+              onClick={() => {
+                setQuickReportOpen(false);
+                setQuickLayersOpen((v) => !v);
+              }}
+              aria-label="Capas del mapa (tráfico, semáforos, rompemuelles, grifos)"
+              title="Capas del mapa"
             >
-              {isRecordingVoice ? <Square size={22} /> : <Mic size={24} />}
+              <Layers size={24} />
             </button>
 
             <button
               type="button"
-              className={`driving-btn ${quickReportOpen ? 'active' : ''}`}
-              onClick={() => setQuickReportOpen((v) => !v)}
+              className={`driving-btn ${isRecordingVoice ? 'exit' : quickReportOpen ? 'active' : ''}`}
+              onClick={() => {
+                setQuickLayersOpen(false);
+                setQuickReportOpen((v) => !v);
+              }}
               aria-label="Reporte rápido en el mapa"
               title="Reporte rápido (1 toque)"
             >
-              <MapPinPlus size={24} />
+              {isRecordingVoice ? <Square size={22} /> : <MapPinPlus size={24} />}
             </button>
 
             <button
@@ -5303,6 +5367,7 @@ export default function App() {
               onClick={() => {
                 trySaveLearnedTripTrace(true);
                 setQuickReportOpen(false);
+                setQuickLayersOpen(false);
                 stopBackgroundSession();
                 drivingDismissedRef.current = true;
                 setAutoRotateGps(false);

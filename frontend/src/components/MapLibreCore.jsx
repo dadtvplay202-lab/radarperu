@@ -7,6 +7,70 @@ import {
 } from 'maplibre-gl';
 
 export const VECTOR_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+const STYLE_CACHE_KEY = 'radarperu_vector_style_v1';
+const STYLE_CACHE_TS_KEY = 'radarperu_vector_style_ts_v1';
+const LAST_GPS_KEY = 'radarperu_last_gps_v1';
+
+export function getCachedVectorStyle() {
+  try {
+    const raw = localStorage.getItem(STYLE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.layers) && parsed.sources) {
+      return parsed;
+    }
+  } catch {
+    // Ignorar caché dañada
+  }
+  return null;
+}
+
+export function warmVectorStyleCache() {
+  try {
+    const lastTs = Number(localStorage.getItem(STYLE_CACHE_TS_KEY) || 0);
+    if (lastTs > 0 && Date.now() - lastTs < 24 * 60 * 60 * 1000 && localStorage.getItem(STYLE_CACHE_KEY)) {
+      return;
+    }
+    fetch(VECTOR_STYLE_URL)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json && Array.isArray(json.layers) && json.sources) {
+          localStorage.setItem(STYLE_CACHE_KEY, JSON.stringify(json));
+          localStorage.setItem(STYLE_CACHE_TS_KEY, String(Date.now()));
+        }
+      })
+      .catch(() => {});
+  } catch {
+    // Ignorar errores de almacenamiento
+  }
+}
+
+export function readLastGpsCoords() {
+  try {
+    const raw = localStorage.getItem(LAST_GPS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Number.isFinite(parsed?.lat) && Number.isFinite(parsed?.lng)) {
+      return { lat: parsed.lat, lng: parsed.lng };
+    }
+  } catch {
+    // Ignorar
+  }
+  return null;
+}
+
+let lastGpsSavedAt = 0;
+export function saveLastGpsCoords(lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  const now = Date.now();
+  if (now - lastGpsSavedAt < 15000) return;
+  lastGpsSavedAt = now;
+  try {
+    localStorage.setItem(LAST_GPS_KEY, JSON.stringify({ lat, lng }));
+  } catch {
+    // Ignorar
+  }
+}
 
 let workerConfigured = false;
 export function ensureMapLibreWorkerUrl() {
@@ -340,7 +404,7 @@ export function MapLibreMarker({
   title = '',
   onClick,
   onDragEnd,
-  popupMaxWidth = '290px',
+  popupMaxWidth = '230px',
   children,
 }) {
   const map = useMapLibre();
