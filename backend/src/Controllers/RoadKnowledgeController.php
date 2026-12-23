@@ -386,21 +386,101 @@ final class RoadKnowledgeController
             Http::json(['ok' => true, 'source' => 'radar_peru', 'data' => []]);
         }
 
-        $rows = $this->queryStreetsByTokens($q, $lat, $lng, 80);
+        // Detectar si incluye "cuadra N" / "cdra N" (ej. "calle santa elena cuadra 4 sullana")
+        $blockNum = null;
+        $qForCity = $q;
+        if (preg_match('/\b(?:cuadra|cdra\.?|cda\.?)\s*(\d{1,2})\b/iu', $qForCity, $bm) === 1) {
+            $blockNum = max(1, min(99, (int) $bm[1]));
+            $qForCity = trim((string) preg_replace('/\b(?:cuadra|cdra\.?|cda\.?)\s*\d{1,2}\b(?:\s+de\b)?/iu', ' ', $qForCity));
+            $qForCity = preg_replace('/\s{2,}/', ' ', $qForCity) ?? $qForCity;
+        }
+
+        // Detectar si el usuario escribió una ciudad o distrito peruano al final (ej. "calle santa elena sullana")
+        $parsed = $this->extractCityHint($qForCity);
+        $cityHint = $parsed['city'];
+        $searchLat = $cityHint ? $cityHint['lat'] : $lat;
+        $searchLng = $cityHint ? $cityHint['lng'] : $lng;
+
+        $rows = [];
+        if ($cityHint !== null && $parsed['streetQuery'] !== '') {
+            $rows = $this->queryStreetsByTokens($parsed['streetQuery'], $searchLat, $searchLng, 120, $cityHint);
+        }
+        // Respaldo: si no hubo resultados (ej. calle que literalmente se llama como la ciudad), buscar texto completo sin "cuadra N"
+        if ($rows === []) {
+            $cityHint = null;
+            $searchLat = $lat;
+            $searchLng = $lng;
+            $rows = $this->queryStreetsByTokens($qForCity, $lat, $lng, 120);
+        }
         if ($rows === []) {
             Http::json(['ok' => true, 'source' => 'radar_peru', 'data' => []]);
         }
 
-        // Agrupar por nombre de calle quedándonos con el tramo más cercano al usuario
+        // Si pidió cuadra N, agrupar todos los tramos (~100m c/u) por calle y elegir el tramo correspondiente a esa cuadra
+        if ($blockNum !== null) {
+            $groups = [];
+            foreach ($rows as $row) {
+                $name = trim((string) $row['street_name']);
+                $key = mb_strtolower($name);
+                $groups[$key]['name'] = $name;
+                $groups[$key]['rows'][] = $row;
+            }
+            $results = [];
+            foreach ($groups as $g) {
+                $gRows = $g['rows'];
+                $lats = array_map(static fn($r) => (float) $r['latitude'], $gRows);
+                $lngs = array_map(static fn($r) => (float) $r['longitude'], $gRows);
+                $spanLat = max($lats) - min($lats);
+                $spanLng = max($lngs) - min($lngs);
+                usort($gRows, static function ($a, $b) use ($spanLat, $spanLng): int {
+                    return $spanLat >= $spanLng
+                        ? ((float) $a['latitude'] <=> (float) $b['latitude'])
+                        : ((float) $a['longitude'] <=> (float) $b['longitude']);
+                });
+                $targetIdx = min(max(0, $blockNum - 1), count($gRows) - 1);
+                $chosen = $gRows[$targetIdx];
+                $dist = $this->haversineMeters($searchLat, $searchLng, (float) $chosen['latitude'], (float) $chosen['longitude']);
+                $displayLabel = $g['name'] . ' cdra. ' . $blockNum;
+                if ($cityHint !== null && !str_contains(mb_strtolower($displayLabel), mb_strtolower($cityHint['label']))) {
+                    $displayLabel .= ', ' . $cityHint['label'];
+                }
+                $results[] = [
+                    'id' => 'rp-blk-' . (int) $chosen['id'] . '-' . $blockNum,
+                    'label' => $displayLabel,
+                    'lat' => (float) $chosen['latitude'],
+                    'lng' => (float) $chosen['longitude'],
+                    'max_speed_kmh' => $chosen['max_speed_kmh'] !== null ? (int) $chosen['max_speed_kmh'] : null,
+                    'source' => 'radar_peru',
+                    'note' => 'Servidor Radar Perú · Cuadra ' . $blockNum . ' (aprox.)',
+                    'dist' => $dist,
+                ];
+            }
+            usort($results, static fn(array $a, array $b): int => $a['dist'] <=> $b['dist']);
+            $out = array_slice(array_map(static function (array $item): array {
+                unset($item['dist']);
+                return $item;
+            }, $results), 0, 6);
+            Http::json([
+                'ok' => true,
+                'source' => 'radar_peru',
+                'data' => $out,
+            ]);
+        }
+
+        // Agrupar por nombre de calle quedándonos con el tramo más cercano al punto de búsqueda (ciudad o GPS)
         $byName = [];
         foreach ($rows as $row) {
             $name = trim((string) $row['street_name']);
             $key = mb_strtolower($name);
-            $dist = $this->haversineMeters($lat, $lng, (float) $row['latitude'], (float) $row['longitude']);
+            $dist = $this->haversineMeters($searchLat, $searchLng, (float) $row['latitude'], (float) $row['longitude']);
             if (!isset($byName[$key]) || $dist < $byName[$key]['dist']) {
+                $displayLabel = $name;
+                if ($cityHint !== null && !str_contains(mb_strtolower($displayLabel), mb_strtolower($cityHint['label']))) {
+                    $displayLabel .= ', ' . $cityHint['label'];
+                }
                 $byName[$key] = [
                     'id' => 'rp-st-' . (int) $row['id'],
-                    'label' => $name,
+                    'label' => $displayLabel,
                     'lat' => (float) $row['latitude'],
                     'lng' => (float) $row['longitude'],
                     'max_speed_kmh' => $row['max_speed_kmh'] !== null ? (int) $row['max_speed_kmh'] : null,
@@ -596,7 +676,146 @@ final class RoadKnowledgeController
         return $best;
     }
 
-    private function queryStreetsByTokens(string $raw, float $lat, float $lng, int $limit = 60): array
+    /**
+     * Detecta si la búsqueda termina en una ciudad o distrito peruano
+     * (ej. "calle santa elena sullana", "av grau, piura", "av larco en trujillo")
+     * para filtrar espacialmente en esa localidad y no exigir que el nombre de la ciudad esté dentro de street_name.
+     */
+    private function extractCityHint(string $raw): array
+    {
+        static $locations = [
+            // Distritos y zonas compuestas primero (ordenados de más largo a más corto para evitar coincidencias parciales)
+            'san juan de lurigancho' => ['label' => 'San Juan de Lurigancho', 'lat' => -11.9885, 'lng' => -76.9990, 'radiusDeg' => 0.14],
+            'san martin de porres' => ['label' => 'San Martín de Porres', 'lat' => -11.9990, 'lng' => -77.0840, 'radiusDeg' => 0.12],
+            'san juan de miraflores' => ['label' => 'San Juan de Miraflores', 'lat' => -12.1630, 'lng' => -76.9635, 'radiusDeg' => 0.10],
+            'villa maria del triunfo' => ['label' => 'Villa María del Triunfo', 'lat' => -12.1640, 'lng' => -76.9350, 'radiusDeg' => 0.12],
+            'villa el salvador' => ['label' => 'Villa El Salvador', 'lat' => -12.2125, 'lng' => -76.9375, 'radiusDeg' => 0.12],
+            'santiago de surco' => ['label' => 'Surco', 'lat' => -12.1415, 'lng' => -76.9915, 'radiusDeg' => 0.12],
+            'carmen de la legua' => ['label' => 'Carmen de la Legua', 'lat' => -12.0430, 'lng' => -77.0920, 'radiusDeg' => 0.08],
+            'san pedro de lloc' => ['label' => 'San Pedro de Lloc', 'lat' => -7.4310, 'lng' => -79.5050, 'radiusDeg' => 0.18],
+            'nuevo chimbote' => ['label' => 'Nuevo Chimbote', 'lat' => -9.1245, 'lng' => -78.5315, 'radiusDeg' => 0.18],
+            'cerro colorado' => ['label' => 'Cerro Colorado', 'lat' => -16.3755, 'lng' => -71.5640, 'radiusDeg' => 0.15],
+            'puente piedra' => ['label' => 'Puente Piedra', 'lat' => -11.8665, 'lng' => -77.0765, 'radiusDeg' => 0.14],
+            'punta hermosa' => ['label' => 'Punta Hermosa', 'lat' => -12.3335, 'lng' => -76.8235, 'radiusDeg' => 0.12],
+            'santa eulalia' => ['label' => 'Santa Eulalia', 'lat' => -11.9010, 'lng' => -76.6635, 'radiusDeg' => 0.15],
+            'ricardo palma' => ['label' => 'Ricardo Palma', 'lat' => -11.9195, 'lng' => -76.6565, 'radiusDeg' => 0.14],
+            'independencia' => ['label' => 'Independencia', 'lat' => -11.9905, 'lng' => -77.0545, 'radiusDeg' => 0.10],
+            'jesus maria' => ['label' => 'Jesús María', 'lat' => -12.0730, 'lng' => -77.0490, 'radiusDeg' => 0.08],
+            'pueblo libre' => ['label' => 'Pueblo Libre', 'lat' => -12.0765, 'lng' => -77.0630, 'radiusDeg' => 0.08],
+            'san bartolo' => ['label' => 'San Bartolo', 'lat' => -12.3880, 'lng' => -76.7800, 'radiusDeg' => 0.12],
+            'punta negra' => ['label' => 'Punta Negra', 'lat' => -12.3655, 'lng' => -76.7960, 'radiusDeg' => 0.12],
+            'santa maria' => ['label' => 'Santa María', 'lat' => -11.1060, 'lng' => -77.5900, 'radiusDeg' => 0.14],
+            'santa anita' => ['label' => 'Santa Anita', 'lat' => -12.0435, 'lng' => -76.9710, 'radiusDeg' => 0.10],
+            'la victoria' => ['label' => 'La Victoria', 'lat' => -12.0695, 'lng' => -77.0185, 'radiusDeg' => 0.09],
+            'san isidro' => ['label' => 'San Isidro', 'lat' => -12.0975, 'lng' => -77.0365, 'radiusDeg' => 0.09],
+            'san miguel' => ['label' => 'San Miguel', 'lat' => -12.0775, 'lng' => -77.0925, 'radiusDeg' => 0.09],
+            'los olivos' => ['label' => 'Los Olivos', 'lat' => -11.9695, 'lng' => -77.0715, 'radiusDeg' => 0.12],
+            'miraflores' => ['label' => 'Miraflores', 'lat' => -12.1210, 'lng' => -77.0295, 'radiusDeg' => 0.09],
+            'chorrillos' => ['label' => 'Chorrillos', 'lat' => -12.1775, 'lng' => -77.0175, 'radiusDeg' => 0.12],
+            'carabayllo' => ['label' => 'Carabayllo', 'lat' => -11.8895, 'lng' => -77.0315, 'radiusDeg' => 0.15],
+            'ventanilla' => ['label' => 'Ventanilla', 'lat' => -11.8765, 'lng' => -77.1275, 'radiusDeg' => 0.14],
+            'chaclacayo' => ['label' => 'Chaclacayo', 'lat' => -11.9765, 'lng' => -76.7685, 'radiusDeg' => 0.14],
+            'concepcion' => ['label' => 'Concepción', 'lat' => -11.9185, 'lng' => -75.3130, 'radiusDeg' => 0.18],
+            'lambayeque' => ['label' => 'Lambayeque', 'lat' => -6.7010, 'lng' => -79.9060, 'radiusDeg' => 0.25],
+            'san borja' => ['label' => 'San Borja', 'lat' => -12.0955, 'lng' => -76.9990, 'radiusDeg' => 0.09],
+            'la molina' => ['label' => 'La Molina', 'lat' => -12.0785, 'lng' => -76.9420, 'radiusDeg' => 0.12],
+            'magdalena' => ['label' => 'Magdalena', 'lat' => -12.0915, 'lng' => -77.0705, 'radiusDeg' => 0.08],
+            'paramonga' => ['label' => 'Paramonga', 'lat' => -10.6770, 'lng' => -77.8240, 'radiusDeg' => 0.18],
+            'pativilca' => ['label' => 'Pativilca', 'lat' => -10.6950, 'lng' => -77.7780, 'radiusDeg' => 0.18],
+            'pacasmayo' => ['label' => 'Pacasmayo', 'lat' => -7.4005, 'lng' => -79.5715, 'radiusDeg' => 0.20],
+            'ferrenafe' => ['label' => 'Ferreñafe', 'lat' => -6.6385, 'lng' => -79.7890, 'radiusDeg' => 0.20],
+            'cajamarca' => ['label' => 'Cajamarca', 'lat' => -7.1617, 'lng' => -78.5128, 'radiusDeg' => 0.25],
+            'la oroya' => ['label' => 'La Oroya', 'lat' => -11.5189, 'lng' => -75.8994, 'radiusDeg' => 0.20],
+            'pucusana' => ['label' => 'Pucusana', 'lat' => -12.4820, 'lng' => -76.7975, 'radiusDeg' => 0.14],
+            'barranco' => ['label' => 'Barranco', 'lat' => -12.1435, 'lng' => -77.0215, 'radiusDeg' => 0.08],
+            'barranca' => ['label' => 'Barranca', 'lat' => -10.7500, 'lng' => -77.7600, 'radiusDeg' => 0.22],
+            'chimbote' => ['label' => 'Chimbote', 'lat' => -9.0745, 'lng' => -78.5936, 'radiusDeg' => 0.25],
+            'trujillo' => ['label' => 'Trujillo', 'lat' => -8.1116, 'lng' => -79.0287, 'radiusDeg' => 0.30],
+            'chiclayo' => ['label' => 'Chiclayo', 'lat' => -6.7714, 'lng' => -79.8409, 'radiusDeg' => 0.30],
+            'catacaos' => ['label' => 'Catacaos', 'lat' => -5.2670, 'lng' => -80.6780, 'radiusDeg' => 0.18],
+            'pimentel' => ['label' => 'Pimentel', 'lat' => -6.8365, 'lng' => -79.9340, 'radiusDeg' => 0.16],
+            'matucana' => ['label' => 'Matucana', 'lat' => -11.8440, 'lng' => -76.3860, 'radiusDeg' => 0.18],
+            'huancayo' => ['label' => 'Huancayo', 'lat' => -12.0651, 'lng' => -75.2049, 'radiusDeg' => 0.28],
+            'arequipa' => ['label' => 'Arequipa', 'lat' => -16.4090, 'lng' => -71.5375, 'radiusDeg' => 0.30],
+            'mollendo' => ['label' => 'Mollendo', 'lat' => -17.0230, 'lng' => -72.0145, 'radiusDeg' => 0.20],
+            'moquegua' => ['label' => 'Moquegua', 'lat' => -17.1935, 'lng' => -70.9355, 'radiusDeg' => 0.22],
+            'ayacucho' => ['label' => 'Ayacucho', 'lat' => -13.1631, 'lng' => -74.2236, 'radiusDeg' => 0.25],
+            'pucallpa' => ['label' => 'Pucallpa', 'lat' => -8.3791, 'lng' => -74.5539, 'radiusDeg' => 0.25],
+            'tarapoto' => ['label' => 'Tarapoto', 'lat' => -6.4825, 'lng' => -76.3727, 'radiusDeg' => 0.25],
+            'sullana' => ['label' => 'Sullana', 'lat' => -4.9039, 'lng' => -80.6853, 'radiusDeg' => 0.28],
+            'huarmey' => ['label' => 'Huarmey', 'lat' => -10.0680, 'lng' => -78.1520, 'radiusDeg' => 0.20],
+            'chancay' => ['label' => 'Chancay', 'lat' => -11.5625, 'lng' => -77.2700, 'radiusDeg' => 0.18],
+            'hualmay' => ['label' => 'Hualmay', 'lat' => -11.0950, 'lng' => -77.6110, 'radiusDeg' => 0.14],
+            'vegueta' => ['label' => 'Végueta', 'lat' => -11.0225, 'lng' => -77.6435, 'radiusDeg' => 0.16],
+            'chosica' => ['label' => 'Chosica', 'lat' => -11.9430, 'lng' => -76.7095, 'radiusDeg' => 0.16],
+            'chincha' => ['label' => 'Chincha', 'lat' => -13.4098, 'lng' => -76.1323, 'radiusDeg' => 0.22],
+            'paracas' => ['label' => 'Paracas', 'lat' => -13.8330, 'lng' => -76.2500, 'radiusDeg' => 0.18],
+            'juliaca' => ['label' => 'Juliaca', 'lat' => -15.4997, 'lng' => -70.1333, 'radiusDeg' => 0.25],
+            'iquitos' => ['label' => 'Iquitos', 'lat' => -3.7491, 'lng' => -73.2538, 'radiusDeg' => 0.25],
+            'chocope' => ['label' => 'Chocope', 'lat' => -7.7890, 'lng' => -79.2220, 'radiusDeg' => 0.16],
+            'huacho' => ['label' => 'Huacho', 'lat' => -11.1067, 'lng' => -77.6050, 'radiusDeg' => 0.22],
+            'huaura' => ['label' => 'Huaura', 'lat' => -11.0695, 'lng' => -77.5990, 'radiusDeg' => 0.20],
+            'huaral' => ['label' => 'Huaral', 'lat' => -11.4950, 'lng' => -77.2070, 'radiusDeg' => 0.20],
+            'callao' => ['label' => 'Callao', 'lat' => -12.0566, 'lng' => -77.1181, 'radiusDeg' => 0.16],
+            'chepen' => ['label' => 'Chepén', 'lat' => -7.2265, 'lng' => -79.4290, 'radiusDeg' => 0.18],
+            'paijan' => ['label' => 'Paiján', 'lat' => -7.7330, 'lng' => -79.3025, 'radiusDeg' => 0.16],
+            'canete' => ['label' => 'Cañete', 'lat' => -13.0750, 'lng' => -76.3850, 'radiusDeg' => 0.24],
+            'chilca' => ['label' => 'Chilca', 'lat' => -12.5210, 'lng' => -76.7370, 'radiusDeg' => 0.16],
+            'camana' => ['label' => 'Camaná', 'lat' => -16.6230, 'lng' => -72.7100, 'radiusDeg' => 0.22],
+            'huaraz' => ['label' => 'Huaraz', 'lat' => -9.5261, 'lng' => -77.5288, 'radiusDeg' => 0.25],
+            'tumbes' => ['label' => 'Tumbes', 'lat' => -3.5669, 'lng' => -80.4515, 'radiusDeg' => 0.25],
+            'talara' => ['label' => 'Talara', 'lat' => -4.5772, 'lng' => -81.2719, 'radiusDeg' => 0.22],
+            'piura' => ['label' => 'Piura', 'lat' => -5.1945, 'lng' => -80.6328, 'radiusDeg' => 0.30],
+            'paita' => ['label' => 'Paita', 'lat' => -5.0892, 'lng' => -81.1144, 'radiusDeg' => 0.20],
+            'casma' => ['label' => 'Casma', 'lat' => -9.4740, 'lng' => -78.3100, 'radiusDeg' => 0.20],
+            'olmos' => ['label' => 'Olmos', 'lat' => -5.9840, 'lng' => -79.7440, 'radiusDeg' => 0.20],
+            'ancon' => ['label' => 'Ancón', 'lat' => -11.7730, 'lng' => -77.1760, 'radiusDeg' => 0.14],
+            'comas' => ['label' => 'Comas', 'lat' => -11.9330, 'lng' => -77.0490, 'radiusDeg' => 0.12],
+            'surco' => ['label' => 'Surco', 'lat' => -12.1415, 'lng' => -76.9915, 'radiusDeg' => 0.12],
+            'lince' => ['label' => 'Lince', 'lat' => -12.0840, 'lng' => -77.0355, 'radiusDeg' => 0.08],
+            'brena' => ['label' => 'Breña', 'lat' => -12.0580, 'lng' => -77.0530, 'radiusDeg' => 0.08],
+            'rimac' => ['label' => 'Rímac', 'lat' => -12.0280, 'lng' => -77.0365, 'radiusDeg' => 0.09],
+            'lurin' => ['label' => 'Lurín', 'lat' => -12.2735, 'lng' => -76.8690, 'radiusDeg' => 0.14],
+            'jauja' => ['label' => 'Jauja', 'lat' => -11.7755, 'lng' => -75.4965, 'radiusDeg' => 0.20],
+            'pisco' => ['label' => 'Pisco', 'lat' => -13.7100, 'lng' => -76.2030, 'radiusDeg' => 0.22],
+            'palpa' => ['label' => 'Palpa', 'lat' => -14.5335, 'lng' => -75.1855, 'radiusDeg' => 0.18],
+            'nasca' => ['label' => 'Nasca', 'lat' => -14.8310, 'lng' => -74.9380, 'radiusDeg' => 0.22],
+            'nazca' => ['label' => 'Nasca', 'lat' => -14.8310, 'lng' => -74.9380, 'radiusDeg' => 0.22],
+            'tacna' => ['label' => 'Tacna', 'lat' => -18.0146, 'lng' => -70.2536, 'radiusDeg' => 0.28],
+            'cusco' => ['label' => 'Cusco', 'lat' => -13.5319, 'lng' => -71.9675, 'radiusDeg' => 0.28],
+            'cuzco' => ['label' => 'Cusco', 'lat' => -13.5319, 'lng' => -71.9675, 'radiusDeg' => 0.28],
+            'supe' => ['label' => 'Supe', 'lat' => -10.7970, 'lng' => -77.7130, 'radiusDeg' => 0.16],
+            'viru' => ['label' => 'Virú', 'lat' => -8.4160, 'lng' => -78.7520, 'radiusDeg' => 0.18],
+            'mala' => ['label' => 'Mala', 'lat' => -12.6580, 'lng' => -76.6310, 'radiusDeg' => 0.16],
+            'asia' => ['label' => 'Asia', 'lat' => -12.7850, 'lng' => -76.5650, 'radiusDeg' => 0.16],
+            'puno' => ['label' => 'Puno', 'lat' => -15.8402, 'lng' => -70.0219, 'radiusDeg' => 0.25],
+            'lima' => ['label' => 'Lima', 'lat' => -12.0464, 'lng' => -77.0428, 'radiusDeg' => 0.35],
+            'ica' => ['label' => 'Ica', 'lat' => -14.0678, 'lng' => -75.7286, 'radiusDeg' => 0.25],
+            'ilo' => ['label' => 'Ilo', 'lat' => -17.6394, 'lng' => -71.3375, 'radiusDeg' => 0.20],
+            'ate' => ['label' => 'Ate', 'lat' => -12.0275, 'lng' => -76.9185, 'radiusDeg' => 0.12],
+        ];
+
+        $norm = mb_strtolower(trim($raw));
+        $norm = strtr($norm, [
+            'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u', 'ñ' => 'n',
+        ]);
+        $norm = preg_replace('/\s+/', ' ', $norm) ?? $norm;
+
+        foreach ($locations as $slug => $meta) {
+            $pattern = '/(?:,\s*|\s+en\s+|\s+)' . preg_quote($slug, '/') . '$/u';
+            if (preg_match($pattern, $norm) === 1) {
+                $remaining = trim((string) preg_replace($pattern, '', $norm));
+                // Solo extraer la ciudad si todavía queda al menos 1 palabra útil de calle
+                if ($this->extractSearchTokens($remaining) !== []) {
+                    return ['streetQuery' => $remaining, 'city' => $meta];
+                }
+            }
+        }
+
+        return ['streetQuery' => $raw, 'city' => null];
+    }
+
+    private function queryStreetsByTokens(string $raw, float $lat, float $lng, int $limit = 60, ?array $cityHint = null): array
     {
         $tokens = $this->extractSearchTokens($raw);
         if ($tokens === []) {
@@ -605,6 +824,16 @@ final class RoadKnowledgeController
 
         $params = [':lat1' => $lat, ':lat2' => $lat, ':lng1' => $lng, ':lng2' => $lng];
         $where = $this->buildStreetTokenConditions('learned_streets', $tokens, 't', $params);
+
+        if ($cityHint !== null) {
+            $rad = (float) ($cityHint['radiusDeg'] ?? 0.25);
+            $where[] = 'cell_lat BETWEEN :cMinLat AND :cMaxLat';
+            $where[] = 'cell_lng BETWEEN :cMinLng AND :cMaxLng';
+            $params[':cMinLat'] = round($cityHint['lat'] - $rad, 3);
+            $params[':cMaxLat'] = round($cityHint['lat'] + $rad, 3);
+            $params[':cMinLng'] = round($cityHint['lng'] - $rad, 3);
+            $params[':cMaxLng'] = round($cityHint['lng'] + $rad, 3);
+        }
 
         try {
             $sql = 'SELECT id, latitude, longitude, street_name, highway_type, max_speed_kmh

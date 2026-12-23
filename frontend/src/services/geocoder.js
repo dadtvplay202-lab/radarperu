@@ -784,13 +784,15 @@ export async function searchPlacesPeru(query, bias = null) {
     const suffix = tail ? `, ${tail}` : '';
     const qMid = `${street} ${midNum}${suffix}`;
     const qStart = `${street} ${minNum}${suffix}`;
+    const extBias = tail ? null : bias;
 
     const blockHits = await collectResults([
-      searchTomTom(qMid, bias),
-      searchTomTom(qStart, bias),
-      searchPhoton(qMid, bias),
-      searchNominatim(qMid, bias),
-      searchNominatim(qStart, bias),
+      searchLocalRadarPeru(trimmed, bias),
+      searchTomTom(qMid, extBias),
+      searchTomTom(qStart, extBias),
+      searchPhoton(qMid, extBias),
+      searchNominatim(qMid, extBias),
+      searchNominatim(qStart, extBias),
     ]);
 
     const streetTokens = significantTokens(`${street} ${tail}`);
@@ -814,19 +816,22 @@ export async function searchPlacesPeru(query, bias = null) {
       const nums = (normLabel.match(/\b\d{1,4}\b/g) || []).map(Number);
       const inBlock = nums.some((n) => n >= minNum && n <= maxNum);
       const nearBlock = !inBlock && nums.some((n) => n >= minNum - 50 && n <= maxNum + 50);
+      const isLocalBlock = item.source === 'radar_peru';
       const distanceM = bias ? haversineMeters(bias.lat, bias.lng, item.lat, item.lng) : null;
 
       const score =
         fraction * 2 +
-        (inBlock ? 2.2 : nearBlock ? 0.5 : -0.4) +
+        (inBlock ? 2.2 : isLocalBlock ? 1.2 : nearBlock ? 0.5 : -0.4) +
         (SOURCE_BONUS[item.source] || 0) -
-        (distanceM !== null ? Math.min(distanceM / 60000, 0.5) : 0);
+        (!tail && distanceM !== null ? Math.min(distanceM / 60000, 0.5) : 0);
 
       scoredBlocks.push({
         ...item,
         note: inBlock
           ? `Cuadra ${block} (numeración ${minNum}–${maxNum})`
-          : `Referencia cercana a cuadra ${block}`,
+          : isLocalBlock
+            ? item.note || `Servidor Radar Perú · Cuadra ${block} (aprox.)`
+            : `Referencia cercana a cuadra ${block}`,
         distanceKm: distanceM !== null ? Number((distanceM / 1000).toFixed(1)) : null,
         score,
       });
