@@ -5060,6 +5060,7 @@ export default function App() {
           onMovePlace={handleMovePlace}
           onDeletePlace={handleDeleteServerPlace}
           onNavigateToPlace={handleSelectDestination}
+          onShareCurrentLocation={(loc) => handleSharePlace(loc, 'auto')}
         />
 
         <NavigationHud

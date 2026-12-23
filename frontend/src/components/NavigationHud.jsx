@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { AlertTriangle, Navigation, OctagonAlert, Share2 } from 'lucide-react';
+import { AlertTriangle, Navigation, OctagonAlert } from 'lucide-react';
 import { formatDistance, formatDuration } from '../services/navigation';
 import { useLiveGpsPosition } from '../services/gpsStore';
 
@@ -153,17 +153,6 @@ function NavigationHud({
             <Navigation size={16} />
             <span>{calculatingDirections ? 'Calculando…' : 'Cómo llegar'}</span>
           </button>
-          {onShareDestination && (
-            <button
-              type="button"
-              className="btn-hud-share secondary"
-              onClick={() => onShareDestination('auto')}
-              title="Compartir o copiar enlace"
-            >
-              <Share2 size={15} />
-              <span>Compartir</span>
-            </button>
-          )}
           {directionsError && <p role="alert" className="hud-route-bar">{directionsError}</p>}
         </div>
       )}

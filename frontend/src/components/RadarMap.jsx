@@ -588,6 +588,7 @@ const LiveGpsLayer = memo(function LiveGpsLayer({
   bearing,
   styleVersion,
   onLiveCameraUpdate,
+  onShareCurrentLocation,
 }) {
   const livePos = useLiveGpsPosition();
   const pos = livePos || fallbackPosition;
@@ -647,9 +648,27 @@ const LiveGpsLayer = memo(function LiveGpsLayer({
     >
       <div className="radar-popup">
         <strong>Tu ubicación GPS</strong>
-        <p className="popup-desc" style={{ margin: '4px 0 0' }}>
+        <p className="popup-desc" style={{ margin: '4px 0 8px' }}>
           Velocidad: {gpsDisplay.speedKmh} km/h
         </p>
+        {onShareCurrentLocation && (
+          <div className="popup-actions">
+            <button
+              type="button"
+              className="btn-confirm-popup"
+              onClick={(e) => {
+                e.stopPropagation();
+                onShareCurrentLocation({
+                  lat: gpsDisplay.lat,
+                  lng: gpsDisplay.lng,
+                  label: 'Mi ubicación actual',
+                });
+              }}
+            >
+              📤 Compartir mi ubicación
+            </button>
+          </div>
+        )}
       </div>
     </MapLibreMarker>
   );
@@ -706,6 +725,7 @@ function RadarMap({
   onMovePlace,
   onDeletePlace,
   onNavigateToPlace,
+  onShareCurrentLocation,
 }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
@@ -1346,6 +1366,7 @@ function RadarMap({
               bearing={bearing}
               styleVersion={styleVersion}
               onLiveCameraUpdate={stableLiveCameraCallback}
+              onShareCurrentLocation={onShareCurrentLocation}
             />
 
             {/* Origen arrastrable */}
@@ -1382,43 +1403,27 @@ function RadarMap({
                 <div className="radar-popup">
                   <strong>Punto de llegada</strong>
                   <p className="popup-desc" style={{ margin: '4px 0' }}>{destination.label}</p>
-                  <small style={{ display: 'block', marginBottom: '6px' }}>
-                    Arrastra la banderita para ubicar el punto exacto
+                  <small style={{ display: 'block', marginBottom: '8px' }}>
+                    Arrastra el pin rojo para ubicar el punto exacto
                   </small>
-                  <div className="popup-actions" style={{ flexWrap: 'wrap' }}>
-                    <a
-                      className="btn-confirm-popup"
-                      href={`https://wa.me/?text=${encodeURIComponent(
-                        `📍 ${destination.label}\n\nRadar Perú:\n${window.location.origin}/?lat=${Number(destination.lat).toFixed(6)}&lng=${Number(destination.lng).toFixed(6)}&label=${encodeURIComponent(destination.label || 'Ubicación')}\n\nGoogle Maps:\nhttps://www.google.com/maps/search/?api=1&query=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}\n\nWaze:\nhttps://waze.com/ul?ll=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}&navigate=yes`
-                      )}`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      WhatsApp
-                    </a>
-                    <a
-                      className="btn-photo-popup"
-                      href={`https://www.google.com/maps/search/?api=1&query=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Maps
-                    </a>
-                    <a
-                      className="btn-photo-popup"
-                      href={`https://waze.com/ul?ll=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}&navigate=yes`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Waze
-                    </a>
-                    <a
-                      className="btn-photo-popup"
-                      href={`geo:${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}?q=${Number(destination.lat).toFixed(6)},${Number(destination.lng).toFixed(6)}(${encodeURIComponent(destination.label || 'Ubicación')})`}
-                    >
-                      Otra app
-                    </a>
-                  </div>
+                  {onShareCurrentLocation && (
+                    <div className="popup-actions">
+                      <button
+                        type="button"
+                        className="btn-confirm-popup"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onShareCurrentLocation({
+                            lat: Number(destination.lat),
+                            lng: Number(destination.lng),
+                            label: destination.label || 'Ubicación',
+                          });
+                        }}
+                      >
+                        📤 Compartir esta ubicación
+                      </button>
+                    </div>
+                  )}
                 </div>
               </MapLibreMarker>
             )}
