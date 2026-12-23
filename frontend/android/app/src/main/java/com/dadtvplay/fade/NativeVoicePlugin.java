@@ -1,11 +1,17 @@
 package com.dadtvplay.fade;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -20,6 +26,9 @@ import java.util.Locale;
 public class NativeVoicePlugin extends Plugin {
 
     private TextToSpeech tts;
+    private AudioManager audioManager;
+    private AudioFocusRequest focusRequest;
+    private PowerManager.WakeLock speakWakeLock;
     private boolean ready = false;
     private String pendingText = null;
     private boolean pendingInterrupt = true;
@@ -27,7 +36,75 @@ public class NativeVoicePlugin extends Plugin {
     @Override
     public void load() {
         super.load();
+        audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
         initTts();
+    }
+
+    private AudioAttributes buildNavAudioAttributes() {
+        return new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build();
+    }
+
+    private void requestNavAudioFocus() {
+        if (audioManager == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (focusRequest == null) {
+                    focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(buildNavAudioAttributes())
+                        .setAcceptsDelayedFocusGain(false)
+                        .setWillPauseWhenDucked(false)
+                        .build();
+                }
+                audioManager.requestAudioFocus(focusRequest);
+            } else {
+                audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                );
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void abandonNavAudioFocus() {
+        if (audioManager == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
+                audioManager.abandonAudioFocusRequest(focusRequest);
+            } else {
+                audioManager.abandonAudioFocus(null);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void acquireBriefSpeakWakeLock() {
+        try {
+            if (speakWakeLock == null) {
+                PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    speakWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "fade:TtsSpeakLock");
+                    speakWakeLock.setReferenceCounted(false);
+                }
+            }
+            if (speakWakeLock != null) {
+                speakWakeLock.acquire(8000L);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseSpeakWakeLock() {
+        try {
+            if (speakWakeLock != null && speakWakeLock.isHeld()) {
+                speakWakeLock.release();
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void initTts() {
@@ -49,11 +126,20 @@ public class NativeVoicePlugin extends Plugin {
                 }
                 tts.setSpeechRate(1.02f);
                 tts.setPitch(1.0f);
-                AudioAttributes attrs = new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build();
-                tts.setAudioAttributes(attrs);
+                tts.setAudioAttributes(buildNavAudioAttributes());
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String utteranceId) {}
+                    @Override
+                    public void onDone(String utteranceId) {
+                        abandonNavAudioFocus();
+                        releaseSpeakWakeLock();
+                    }
+                    @Override
+                    public void onError(String utteranceId) {
+                        abandonNavAudioFocus();
+                        releaseSpeakWakeLock();
+                    }
+                });
                 ready = true;
                 if (pendingText != null) {
                     speakNow(pendingText, pendingInterrupt);
@@ -65,6 +151,8 @@ public class NativeVoicePlugin extends Plugin {
 
     private void speakNow(String text, boolean interrupt) {
         if (tts == null || !ready || text == null || text.trim().isEmpty()) return;
+        acquireBriefSpeakWakeLock();
+        requestNavAudioFocus();
         int queueMode = interrupt ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
         Bundle params = new Bundle();
         params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
@@ -97,6 +185,8 @@ public class NativeVoicePlugin extends Plugin {
         if (tts != null && ready) {
             tts.stop();
         }
+        abandonNavAudioFocus();
+        releaseSpeakWakeLock();
         call.resolve();
     }
 
@@ -139,6 +229,8 @@ public class NativeVoicePlugin extends Plugin {
             tts = null;
             ready = false;
         }
+        abandonNavAudioFocus();
+        releaseSpeakWakeLock();
         super.handleOnDestroy();
     }
 }

@@ -1,9 +1,9 @@
-import { StrictMode } from 'react';
+import { StrictMode, Suspense, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
-import 'leaflet/dist/leaflet.css';
 import './styles.css';
 import App from './App';
-import AdminPage from './components/AdminPage';
+
+const AdminPage = lazy(() => import('./components/AdminPage'));
 
 const isAdminRoute = window.location.pathname.replace(/\/+$/, '') === '/admin';
 
@@ -15,6 +15,28 @@ if ('serviceWorker' in navigator) {
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    {isAdminRoute ? <AdminPage /> : <App />}
+    {isAdminRoute ? (
+      <Suspense
+        fallback={
+          <div
+            style={{
+              minHeight: '100vh',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: '#0f172a',
+              color: '#e2e8f0',
+              fontFamily: 'system-ui, sans-serif',
+            }}
+          >
+            Cargando RadarControl…
+          </div>
+        }
+      >
+        <AdminPage />
+      </Suspense>
+    ) : (
+      <App />
+    )}
   </StrictMode>
 );

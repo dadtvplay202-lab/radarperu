@@ -38,6 +38,8 @@ import ReportModal from './components/ReportModal';
 import UserMenuDropdown from './components/UserMenuDropdown';
 import PermissionsModal from './components/PermissionsModal';
 import {
+  APP_VERSION,
+  APP_VERSION_CODE,
   clearTrafficIncident,
   confirmFuelStation,
   confirmRadar,
@@ -49,6 +51,7 @@ import {
   createRoadsideService,
   createTrafficIncident,
   deletePlace,
+  fetchAppHealth,
   fetchFuelStations,
   fetchLearnedRoads,
   fetchParkingLots,
@@ -96,7 +99,7 @@ import {
 } from './services/navigation';
 import { describeSearchHint, fetchNearbyOsmPlaces, searchPlacesPeru } from './services/geocoder';
 import { resolveTollAssistance } from './services/tollConcessions';
-import { publishGpsPosition } from './services/gpsStore';
+import { getGpsPosition, publishGpsPosition } from './services/gpsStore';
 import {
   addRecentPlace,
   addVisitToTimeline,
@@ -188,13 +191,50 @@ export default function App() {
       return false;
     }
   });
-  const [mapDarkMode, setMapDarkMode] = useState(() => {
+  const [mapThemeMode, setMapThemeMode] = useState(() => {
     try {
-      return localStorage.getItem('radarperu_map_dark') === '1';
+      const saved = localStorage.getItem('radarperu_map_theme_mode');
+      if (saved === 'auto' || saved === 'dark' || saved === 'light') return saved;
+      if (localStorage.getItem('radarperu_map_dark') === '1') return 'dark';
+      return 'auto';
     } catch {
-      return false;
+      return 'auto';
     }
   });
+  const [isNightNow, setIsNightNow] = useState(() => {
+    const h = new Date().getHours();
+    return h >= 18 || h < 6;
+  });
+  useEffect(() => {
+    const checkHour = () => {
+      const h = new Date().getHours();
+      setIsNightNow(h >= 18 || h < 6);
+    };
+    const timer = setInterval(checkHour, 5 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const mapDarkMode = mapThemeMode === 'dark' || (mapThemeMode === 'auto' && isNightNow);
+  const [quickReportOpen, setQuickReportOpen] = useState(false);
+  const [updateBanner, setUpdateBanner] = useState(null);
+
+  // Comprobar una sola vez al abrir la APK si hay una versión más nueva disponible en el servidor
+  useEffect(() => {
+    if (!window.Capacitor?.isNativePlatform?.()) return;
+    let cancelled = false;
+    fetchAppHealth().then((info) => {
+      if (cancelled || !info?.ok) return;
+      const latestCode = Number(info.latest_apk_version_code || 0);
+      if (latestCode > APP_VERSION_CODE) {
+        setUpdateBanner({
+          version: info.app_version || `v${latestCode}`,
+          url: info.apk_download_url || 'https://radarperu.dadtvplay.com/FADE.apk',
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const [gpsActive, setGpsActive] = useState(false);
   const [followGps, setFollowGps] = useState(true);
@@ -2299,10 +2339,66 @@ export default function App() {
     return () => clearInterval(trafficTimer);
   }, [tripActive, gpsActive, destination, calculateRoute]);
 
+  const trySaveLearnedTripTrace = useCallback(
+    (forceCheck = false) => {
+      const trace = tripTraceRef.current;
+      const curPos = getGpsPosition() || userPosition;
+      if (!trace || trace.saved || !destination || !curPos) return;
+
+      const pts = trace.points || [];
+      if (pts.length < 3) return;
+      const totalMeters = computePolylineLengthMeters(pts);
+      if (totalMeters < 350) return;
+
+      const distToDest = haversineMeters(
+        curPos.lat,
+        curPos.lng,
+        destination.lat,
+        destination.lng
+      );
+      const plannedMeters = (Number(route?.distanceKm) || 0) * 1000;
+      const coveredMostOfRoute = plannedMeters > 0 && totalMeters >= plannedMeters * 0.7;
+
+      if (!forceCheck && distToDest > 140) return;
+      if (forceCheck && distToDest > 250 && !coveredMostOfRoute) return;
+
+      trace.saved = true;
+      const sampleIndices = [0.25, 0.5, 0.75]
+        .map((ratio) => Math.min(pts.length - 1, Math.max(1, Math.floor(pts.length * ratio))))
+        .filter((v, i, arr) => arr.indexOf(v) === i);
+      const waypoints = sampleIndices.map((idx) => ({
+        lat: pts[idx][0],
+        lng: pts[idx][1],
+      }));
+      const elapsedMin = Math.max(
+        1,
+        Math.round((Date.now() - (trace.startedAt || Date.now())) / 60000)
+      );
+
+      saveLearnedRoute({
+        email: gmailAccount?.email || null,
+        origin_lat: trace.origin.lat,
+        origin_lng: trace.origin.lng,
+        dest_lat: destination.lat,
+        dest_lng: destination.lng,
+        waypoints,
+        distance_km: Number((totalMeters / 1000).toFixed(2)),
+        duration_min: elapsedMin,
+      })
+        .then((res) => {
+          showToast(res?.message || '⭐ Ruta habitual aprendida para próximos viajes');
+        })
+        .catch(() => {
+          trace.saved = false;
+        });
+    },
+    [userPosition, destination, route?.distanceKm, gmailAccount?.email, showToast]
+  );
+
   // Algoritmo de aprendizaje: graba el recorrido real del conductor y guarda su ruta preferida al llegar
   useEffect(() => {
     if (!tripActive || !gpsActive || !userPosition || !destination) return;
-    if ((userPosition.accuracy ?? 25) > 45) return;
+    if ((userPosition.accuracy ?? 25) > 65) return;
 
     const trace = tripTraceRef.current;
     if (!trace.origin) {
@@ -2317,55 +2413,17 @@ export default function App() {
       ? haversineMeters(lastPt[0], lastPt[1], userPosition.lat, userPosition.lng)
       : Infinity;
 
-    if (moved >= 40) {
+    if (moved >= 35) {
       pts.push([userPosition.lat, userPosition.lng]);
     }
 
-    const distToDest = haversineMeters(
-      userPosition.lat,
-      userPosition.lng,
-      destination.lat,
-      destination.lng
-    );
-
-    if (!trace.saved && distToDest <= 95 && pts.length >= 4) {
-      const totalMeters = computePolylineLengthMeters(pts);
-      if (totalMeters >= 350) {
-        trace.saved = true;
-        const sampleIndices = [0.25, 0.5, 0.75]
-          .map((ratio) => Math.min(pts.length - 1, Math.max(1, Math.floor(pts.length * ratio))))
-          .filter((v, i, arr) => arr.indexOf(v) === i);
-        const waypoints = sampleIndices.map((idx) => ({
-          lat: pts[idx][0],
-          lng: pts[idx][1],
-        }));
-        const elapsedMin = Math.max(
-          1,
-          Math.round((Date.now() - (trace.startedAt || Date.now())) / 60000)
-        );
-
-        saveLearnedRoute({
-          email: gmailAccount?.email || null,
-          origin_lat: trace.origin.lat,
-          origin_lng: trace.origin.lng,
-          dest_lat: destination.lat,
-          dest_lng: destination.lng,
-          waypoints,
-          distance_km: Number((totalMeters / 1000).toFixed(2)),
-          duration_min: elapsedMin,
-        })
-          .then((res) => {
-            showToast(res?.message || '⭐ Ruta habitual aprendida para próximos viajes');
-          })
-          .catch(() => {});
-      }
-    }
-  }, [tripActive, gpsActive, userPosition, destination, gmailAccount?.email, showToast]);
+    trySaveLearnedTripTrace(false);
+  }, [tripActive, gpsActive, userPosition, destination, trySaveLearnedTripTrace]);
 
   // Al llegar al destino: finaliza el viaje automáticamente y solicita calificación de 1 a 5 estrellas
   useEffect(() => {
     if (!tripActive || !gpsActive || !userPosition || !destination) return;
-    if ((userPosition.accuracy ?? 25) > 50) return;
+    if ((userPosition.accuracy ?? 25) > 65) return;
 
     const distToDest = haversineMeters(
       userPosition.lat,
@@ -2377,7 +2435,7 @@ export default function App() {
     const isFinalStep =
       currentStep?.maneuverType === 'arrive' ||
       (route?.steps?.length > 0 && activeStepIdx >= route.steps.length - 1);
-    const arrivalThreshold = isFinalStep ? 55 : 42;
+    const arrivalThreshold = isFinalStep ? 80 : 55;
 
     const startedAt = tripTraceRef.current.startedAt || 0;
     const elapsedMs = Date.now() - startedAt;
@@ -2388,6 +2446,8 @@ export default function App() {
     if (arrivalPromptedKeyRef.current === arrivalKey) return;
     arrivalPromptedKeyRef.current = arrivalKey;
 
+    trySaveLearnedTripTrace(true);
+    setQuickReportOpen(false);
     setTripActive(false);
     setDrivingMode(false);
     setAutoRotateGps(false);
@@ -3314,6 +3374,62 @@ export default function App() {
     }
   };
 
+  const handleQuickDriveReport = async (kind) => {
+    setQuickReportOpen(false);
+    const pos = getGpsPosition() || userPosition;
+    if (!pos) {
+      setMapPickTarget('report');
+      showToast('Esperando GPS · Toca el mapa para reportar');
+      return;
+    }
+    const roadName = roadSpeedInfo?.roadName || '';
+    const lat = Number(pos.lat);
+    const lng = Number(pos.lng);
+    if (kind === 'police') {
+      await handleCreateRadar({
+        type: 'police_control',
+        title: roadName ? `Control policial en ${roadName}` : 'Control policial en la vía',
+        road_name: roadName,
+        department: 'Lima',
+        latitude: lat,
+        longitude: lng,
+        description: 'Reporte rápido en conducción',
+      });
+      if (voiceAlerts) speakSpanish('Control policial reportado.', { interrupt: true });
+    } else if (kind === 'speed_bump') {
+      await handleCreateRadar({
+        type: 'speed_bump',
+        title: roadName ? `Rompemuelles / bache en ${roadName}` : 'Rompemuelles o bache',
+        road_name: roadName,
+        department: 'Lima',
+        latitude: lat,
+        longitude: lng,
+        description: 'Reporte rápido en conducción',
+      });
+      if (voiceAlerts) speakSpanish('Rompemuelles reportado.', { interrupt: true });
+    } else if (kind === 'accident') {
+      await handleCreateTraffic({
+        category: 'accident',
+        severity: 'high',
+        latitude: lat,
+        longitude: lng,
+        road_name: roadName || 'Vía en ruta',
+        description: 'Accidente reportado en conducción',
+      });
+      if (voiceAlerts) speakSpanish('Accidente reportado.', { interrupt: true });
+    } else if (kind === 'road_closed') {
+      await handleCreateTraffic({
+        category: 'road_closed',
+        severity: 'critical',
+        latitude: lat,
+        longitude: lng,
+        road_name: roadName || 'Vía en ruta',
+        description: 'Vía cerrada reportada en conducción',
+      });
+      if (voiceAlerts) speakSpanish('Vía cerrada reportada.', { interrupt: true });
+    }
+  };
+
   const handleMoveOrigin = useCallback(
     (lat, lng) => {
       const updated = {
@@ -3965,27 +4081,33 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        className={`action-btn ${mapDarkMode ? 'active' : ''}`}
+                        className={`action-btn ${mapThemeMode !== 'light' ? 'active' : ''}`}
                         style={{ width: '100%', marginTop: 8, justifyContent: 'center' }}
                         onClick={() => {
-                          setMapDarkMode((v) => {
-                            const next = !v;
+                          setMapThemeMode((prev) => {
+                            const next = prev === 'auto' ? 'dark' : prev === 'dark' ? 'light' : 'auto';
                             try {
-                              localStorage.setItem('radarperu_map_dark', next ? '1' : '0');
+                              localStorage.setItem('radarperu_map_theme_mode', next);
                             } catch {
                               // ignorar error de almacenamiento
                             }
                             showToast(
-                              next
-                                ? 'Modo Noche AMOLED activado (menos calor y batería)'
-                                : 'Modo Día activado'
+                              next === 'auto'
+                                ? 'Modo Automático: Noche AMOLED de 6:00 p. m. a 6:00 a. m.'
+                                : next === 'dark'
+                                  ? 'Modo Noche AMOLED fijo activado'
+                                  : 'Modo Día fijo activado'
                             );
                             return next;
                           });
                         }}
                       >
                         <span>
-                          {mapDarkMode ? '🌙 Mapa Noche (AMOLED): ON' : '☀️ Mapa Día (tocar para AMOLED)'}
+                          {mapThemeMode === 'auto'
+                            ? `🌓 Mapa: Automático (${isNightNow ? 'Noche AMOLED' : 'Día'})`
+                            : mapThemeMode === 'dark'
+                              ? '🌙 Mapa: Noche AMOLED (fijo)'
+                              : '☀️ Mapa: Día (fijo)'}
                         </span>
                       </button>
                       <div className="tomtom-card" style={{ marginTop: 8 }}>
@@ -3997,6 +4119,9 @@ export default function App() {
                           {trafficStatus.provider === 'tomtom' && trafficStatus.configured
                             ? 'Conectado en vivo con TomTom Traffic API.'
                             : 'Modo comunitario activo.'}
+                        </p>
+                        <p style={{ marginTop: 4, opacity: 0.7, fontSize: '0.75rem' }}>
+                          FADE v{APP_VERSION} (compilación {APP_VERSION_CODE})
                         </p>
                       </div>
                     </div>
@@ -5099,6 +5224,45 @@ export default function App() {
           </button>
         </div>
 
+        {/* Panel de reporte rápido 1 toque en Modo Conducción */}
+        {drivingMode && quickReportOpen && (
+          <div className="driving-quick-report-bar" role="dialog" aria-label="Reporte rápido en ruta">
+            <button type="button" className="driving-qr-btn" onClick={() => handleQuickDriveReport('police')}>
+              <span>🚓</span>
+              <span>Policía</span>
+            </button>
+            <button type="button" className="driving-qr-btn" onClick={() => handleQuickDriveReport('accident')}>
+              <span>💥</span>
+              <span>Accidente</span>
+            </button>
+            <button type="button" className="driving-qr-btn" onClick={() => handleQuickDriveReport('road_closed')}>
+              <span>⛔</span>
+              <span>Vía cerrada</span>
+            </button>
+            <button type="button" className="driving-qr-btn" onClick={() => handleQuickDriveReport('speed_bump')}>
+              <span>〰️</span>
+              <span>Bache</span>
+            </button>
+            <button
+              type="button"
+              className="driving-qr-btn"
+              onClick={() => {
+                setQuickReportOpen(false);
+                const pos = getGpsPosition() || userPosition;
+                if (pos) {
+                  setReportCoords({ lat: pos.lat, lng: pos.lng });
+                } else {
+                  setMapPickTarget('report');
+                  showToast('Toca el mapa para reportar');
+                }
+              }}
+            >
+              <span>📝</span>
+              <span>Más…</span>
+            </button>
+          </div>
+        )}
+
         {/* Barra inferior de botones solo íconos para Modo Conducción */}
         {drivingMode && (
           <div className="driving-dock">
@@ -5124,17 +5288,10 @@ export default function App() {
 
             <button
               type="button"
-              className="driving-btn"
-              onClick={() => {
-                if (userPosition) {
-                  setReportCoords({ lat: userPosition.lat, lng: userPosition.lng });
-                } else {
-                  setMapPickTarget('report');
-                  showToast('Toca el mapa para reportar');
-                }
-              }}
-              aria-label="Reportar en el mapa"
-              title="Reportar"
+              className={`driving-btn ${quickReportOpen ? 'active' : ''}`}
+              onClick={() => setQuickReportOpen((v) => !v)}
+              aria-label="Reporte rápido en el mapa"
+              title="Reporte rápido (1 toque)"
             >
               <MapPinPlus size={24} />
             </button>
@@ -5143,6 +5300,8 @@ export default function App() {
               type="button"
               className="driving-btn exit"
               onClick={() => {
+                trySaveLearnedTripTrace(true);
+                setQuickReportOpen(false);
                 stopBackgroundSession();
                 drivingDismissedRef.current = true;
                 setAutoRotateGps(false);
@@ -5154,6 +5313,63 @@ export default function App() {
               title="Finalizar viaje"
             >
               <X size={24} />
+            </button>
+          </div>
+        )}
+
+        {updateBanner && (
+          <div
+            role="status"
+            style={{
+              position: 'fixed',
+              top: 'calc(10px + env(safe-area-inset-top, 0px))',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 1400,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              background: 'rgba(15, 23, 42, 0.95)',
+              color: '#f8fafc',
+              border: '1px solid rgba(56, 189, 248, 0.45)',
+              borderRadius: '14px',
+              padding: '8px 12px',
+              fontSize: '0.8rem',
+              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
+              maxWidth: 'calc(100vw - 24px)',
+            }}
+          >
+            <span>🚀 Nueva versión FADE v{updateBanner.version}</span>
+            <a
+              href={updateBanner.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                background: '#2563eb',
+                color: '#ffffff',
+                padding: '4px 10px',
+                borderRadius: '8px',
+                fontWeight: 700,
+                textDecoration: 'none',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Descargar
+            </a>
+            <button
+              type="button"
+              onClick={() => setUpdateBanner(null)}
+              aria-label="Cerrar aviso"
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#94a3b8',
+                cursor: 'pointer',
+                fontSize: '1rem',
+                padding: '0 4px',
+              }}
+            >
+              ✕
             </button>
           </div>
         )}

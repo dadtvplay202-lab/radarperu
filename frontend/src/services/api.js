@@ -5,9 +5,22 @@ const IS_NATIVE_APK =
     (window.location.hostname === 'localhost' && !window.location.port));
 
 const ENV_API_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim();
+export const APP_VERSION = '1.1.0';
+export const APP_VERSION_CODE = 2;
+
 export const API_BASE = IS_NATIVE_APK
   ? (ENV_API_BASE.startsWith('http') ? ENV_API_BASE : 'https://radarperu.dadtvplay.com/api')
   : (ENV_API_BASE || '/api');
+
+export async function fetchAppHealth() {
+  try {
+    const res = await fetch(`${API_BASE}/health`, { cache: 'no-store' });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
 
 // Datos locales de respaldo para que el mapa funcione incluso antes de iniciar PHP/MySQL
 const FALLBACK_RADARS = [

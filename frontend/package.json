@@ -12,7 +12,6 @@
     "@capacitor/android": "^9.2.0",
     "@capacitor/core": "^9.2.0",
     "leaflet": "^1.9.4",
-    "leaflet-rotate": "^0.6.2",
     "lucide-react": "^0.468.0",
     "maplibre-gl": "^6.22.0",
     "react": "^18.3.1",

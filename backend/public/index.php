@@ -54,6 +54,9 @@ if ($uriPath === '/api/health' && $method === 'GET') {
     Http::json([
         'ok' => true,
         'app' => 'Radar Perú API',
+        'app_version' => '1.1.0',
+        'latest_apk_version_code' => 2,
+        'apk_download_url' => (string) Env::get('APK_DOWNLOAD_URL', 'https://radarperu.dadtvplay.com/FADE.apk'),
         'php_version' => PHP_VERSION,
         'traffic_provider' => Env::get('TRAFFIC_PROVIDER', 'community'),
     ]);

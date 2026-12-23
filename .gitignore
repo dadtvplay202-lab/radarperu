@@ -8,6 +8,10 @@ deploy_hosting/
 .env
 backend/.env
 frontend/.env
+*.jks
+*.keystore
+frontend/android/keystore.properties
+frontend/android/local.properties
 
 # Sistema y editores
 .DS_Store

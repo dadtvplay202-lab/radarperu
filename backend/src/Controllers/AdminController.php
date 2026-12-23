@@ -239,8 +239,30 @@ final class AdminController
                 ':heading' => $heading,
                 ':accuracy' => $accuracy,
             ]);
+            $this->pruneOldTrackPointsIfDue();
         } catch (\Throwable $e) {
             // Silencioso para no bloquear telemetría principal
+        }
+    }
+
+    /**
+     * Purga automática diaria de trazas GPS crudas mayores a 35 días (en lotes seguros de 5,000 filas)
+     * para evitar que gps_track_points crezca sin límite en MySQL/cPanel.
+     * Las calles y velocidades aprendidas permanecen guardadas en learned_streets.
+     */
+    private function pruneOldTrackPointsIfDue(): void
+    {
+        $flagFile = sys_get_temp_dir() . '/radarperu_track_prune_' . date('Ymd') . '.flag';
+        if (is_file($flagFile)) {
+            return;
+        }
+        @file_put_contents($flagFile, (string) time());
+        try {
+            $this->db->exec(
+                'DELETE FROM gps_track_points WHERE recorded_at < DATE_SUB(NOW(), INTERVAL 35 DAY) LIMIT 5000'
+            );
+        } catch (\Throwable $e) {
+            // Silencioso
         }
     }
 
