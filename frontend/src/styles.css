@@ -4468,7 +4468,7 @@ body,
 
 .radar-map.vector-active.map-amoled-dark,
 .radar-map.vector-active.map-amoled-dark.maplibregl-map {
-  background: #000000 !important;
+  background: #1e2d3f !important;
 }
 
 .radar-map.maplibregl-map .maplibregl-ctrl-attrib {
