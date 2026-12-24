@@ -214,7 +214,14 @@ export default function App() {
     const timer = setInterval(checkHour, 5 * 60 * 1000);
     return () => clearInterval(timer);
   }, []);
-  const mapDarkMode = mapThemeMode === 'dark' || (mapThemeMode === 'auto' && isNightNow);
+  const isMobileDevice =
+    typeof window !== 'undefined' &&
+    (Boolean(window.Capacitor?.isNativePlatform?.()) ||
+      window.innerWidth < 821 ||
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''));
+  // Modo noche únicamente en celular (APK o navegador móvil); en Web PC siempre mapa normal de día
+  const mapDarkMode =
+    isMobileDevice && (mapThemeMode === 'dark' || (mapThemeMode === 'auto' && isNightNow));
   const [quickReportOpen, setQuickReportOpen] = useState(false);
   const [quickLayersOpen, setQuickLayersOpen] = useState(false);
   const [quickLayersTick, setQuickLayersTick] = useState(0);
@@ -4093,37 +4100,39 @@ export default function App() {
                           Voz rompemuelles y semáforos: {voiceMinorAlerts ? 'ON' : 'OFF'}
                         </span>
                       </button>
-                      <button
-                        type="button"
-                        className={`action-btn ${mapThemeMode !== 'light' ? 'active' : ''}`}
-                        style={{ width: '100%', marginTop: 8, justifyContent: 'center' }}
-                        onClick={() => {
-                          setMapThemeMode((prev) => {
-                            const next = prev === 'auto' ? 'dark' : prev === 'dark' ? 'light' : 'auto';
-                            try {
-                              localStorage.setItem('radarperu_map_theme_mode', next);
-                            } catch {
-                              // ignorar error de almacenamiento
-                            }
-                            showToast(
-                              next === 'auto'
-                                ? 'Modo Automático: Noche AMOLED de 6:00 p. m. a 6:00 a. m.'
-                                : next === 'dark'
-                                  ? 'Modo Noche AMOLED fijo activado'
-                                  : 'Modo Día fijo activado'
-                            );
-                            return next;
-                          });
-                        }}
-                      >
-                        <span>
-                          {mapThemeMode === 'auto'
-                            ? `🌓 Mapa: Automático (${isNightNow ? 'Noche AMOLED' : 'Día'})`
-                            : mapThemeMode === 'dark'
-                              ? '🌙 Mapa: Noche AMOLED (fijo)'
-                              : '☀️ Mapa: Día (fijo)'}
-                        </span>
-                      </button>
+                      {isMobileDevice && (
+                        <button
+                          type="button"
+                          className={`action-btn ${mapThemeMode !== 'light' ? 'active' : ''}`}
+                          style={{ width: '100%', marginTop: 8, justifyContent: 'center' }}
+                          onClick={() => {
+                            setMapThemeMode((prev) => {
+                              const next = prev === 'auto' ? 'dark' : prev === 'dark' ? 'light' : 'auto';
+                              try {
+                                localStorage.setItem('radarperu_map_theme_mode', next);
+                              } catch {
+                                // ignorar error de almacenamiento
+                              }
+                              showToast(
+                                next === 'auto'
+                                  ? 'Modo Automático: Noche de 6:00 p. m. a 6:00 a. m.'
+                                  : next === 'dark'
+                                    ? 'Modo Noche fijo activado'
+                                    : 'Modo Día fijo activado'
+                              );
+                              return next;
+                            });
+                          }}
+                        >
+                          <span>
+                            {mapThemeMode === 'auto'
+                              ? `🌓 Mapa: Automático (${isNightNow ? 'Noche' : 'Día'})`
+                              : mapThemeMode === 'dark'
+                                ? '🌙 Mapa: Noche (fijo)'
+                                : '☀️ Mapa: Día (fijo)'}
+                          </span>
+                        </button>
+                      )}
                       <div className="tomtom-card" style={{ marginTop: 8 }}>
                         <div className="tomtom-title">
                           <ShieldAlert size={15} />
